@@ -32,11 +32,18 @@ work, names the evidence, hands over the `ps` line, and leaves the verdict to
 the person reading it. There is no --force-unlock here and there is no button
 that acts.
 
-Python 3.9+, standard library only.
+Python 3.9+, standard library only. SERVING NEEDS POSIX: an AF_UNIX socket, a
+flock, and a directory whose mode bits say who can reach it. Where the
+interpreter has none of those - native Windows - this file is written to
+import and its readers and renderers to run, because they need none of those
+names; serving is refused there by name, before anything is created, and
+nothing is bound in its place. See why_not_servable(). Nobody has run this
+file on Windows: that it imports there, and that its readers and renderers run
+there, is argued from the standard library's documentation and source and from
+a simulation on POSIX, not measured.
 """
 
 import argparse
-import fcntl
 import hashlib
 import html
 import json
@@ -53,7 +60,40 @@ import time
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
-CONSOLE_VERSION = "0.1.2"
+# POSIX only, and this file has to IMPORT where there is none. A bare `import
+# fcntl` up there killed the module on Windows before one line of it ran, so
+# every test that asks for the console errored on the import and not one of the
+# readers below - which touch no socket and take no lock - could be exercised
+# there at all.
+#
+# THE GUARD BUYS THE IMPORT AND NOTHING ELSE. There is no Windows fallback for
+# what fcntl is here for: flock is what stops two consoles taking one socket,
+# and with the name set to None there is no lock to take. So this is one of
+# the things why_not_servable() asks about, and serving is refused where the
+# answer is no. Do not add a branch that serves without it.
+try:
+    import fcntl
+except ImportError:                                # Windows
+    fcntl = None
+
+CONSOLE_VERSION = "0.1.3"
+
+# How much of a build digest the page prints, and it is only ever PRINTED at
+# this length: every comparison below is on the whole digest. The engine's log
+# banner abbreviates the same digest the same way - `metaannot <version>
+# starting (source <the first twelve hex>)` - and matching it is the point,
+# because the token in this page's header is then the token in the log under
+# it. A literal here, because `describe --json` publishes the digest and not
+# the length of its abbreviation, and this file does not import the engine to
+# ask; tests/test_console_contract.py holds the two together against the
+# banner a real run writes.
+DIGEST_SHORT = 12
+
+# The one shape a build digest has: hashlib's hexdigest of a sha256, which is
+# lower-case hex and nothing else. fullmatch, not match: `$` would let a
+# trailing newline through. [0-9a-f] rather than \d and a flag, because \d
+# matches every Unicode digit and a digest is ASCII.
+DIGEST_RE = re.compile(r"[0-9a-f]{64}")
 
 # The log tail is read by seeking to (size - window), never by reading the file:
 # these logs run for days and reach hundreds of megabytes. 256 KB is far more
@@ -252,6 +292,16 @@ class Contract:
             })
         self.stage_names = [s["name"] for s in self.stages]
         self.version = doc.get("metaannot_version", "?")
+        # The build behind that version, as (kind, value) - see
+        # build_digest(). Taken from the SAME document as `stages` above, and
+        # that is what the comparison on the project page rests on: it is the
+        # digest the process that supplied this stage list reported for
+        # itself. This console does not hash the file at --metaannot. That
+        # would be a second reading of a path that can be replaced under a
+        # running console, taken at a different moment from the stage list,
+        # and it would be this file knowing something about the engine that
+        # the engine did not tell it.
+        self.source = build_digest(doc, "metaannot_source")
         self.describe_version = doc.get("describe_version")
         self.signature_version = doc.get("signature_version")
         self.host = doc.get("host", "")
@@ -270,6 +320,11 @@ class Contract:
         """The subset the page shows, and /api/contract returns."""
         return {
             "metaannot_version": self.version,
+            # The whole digest or null, never the abbreviation and never a
+            # value that failed build_digest(): a machine reading this is
+            # verifying a file against it.
+            "metaannot_source": (self.source[1] if self.source[0] == "ok"
+                                 else None),
             "describe_version": self.describe_version,
             "signature_version": self.signature_version,
             "engine_host": self.host,
@@ -332,6 +387,27 @@ def lstat_or_none(path):
         return None
 
 
+# Two flags of the read open that are not attributes of `os` on every platform.
+# They are getattr()s because an AttributeError inside open_regular() is an
+# AttributeError in every reader this file has.
+#
+# O_NONBLOCK is what makes the open of a FIFO return - see open_regular(). It
+# is 0 where the platform has no such flag, and THERE THAT GUARANTEE IS GONE:
+# nothing bounds the open. S_ISREG on the descriptor still refuses a pipe or a
+# device before a byte is read. Whether anything a Windows path can name will
+# park an open has not been measured.
+#
+# O_BINARY is the one CPython's builtin open() adds for us on Windows and a
+# bare os.open() does not. It is 0 on POSIX, where every descriptor is binary
+# already. Without it every read below would go through a CRT text-mode
+# descriptor - CRLF translated, 0x1A read as end of file - underneath a log
+# tail that does its arithmetic in byte offsets against st_size. metaannot.py
+# found this same flag missing from its own readers; nothing in the suite can
+# reach a Windows CRT, so what is tested is that the flag is ASKED FOR.
+_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+_O_BINARY = getattr(os, "O_BINARY", 0)
+
+
 def open_regular(path):
     """(fd, stat, None) or (None, None, why). O_RDONLY, O_NONBLOCK, S_ISREG.
 
@@ -350,7 +426,7 @@ def open_regular(path):
     local file can cause.
     """
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        fd = os.open(path, os.O_RDONLY | _O_NONBLOCK | _O_BINARY)
     except FileNotFoundError:
         return None, None, "missing"
     except OSError as e:
@@ -776,6 +852,33 @@ def clip(text, limit):
     return "%s … (%d more characters)" % (text[:limit], len(text) - limit)
 
 
+def shown(val, limit, quote=False):
+    """A VALUE out of somebody else's JSON as bounded text. Never raises.
+
+    clip() is for a string. A state file can put anything where a string
+    belongs, and str() or repr() of a container WALKS it: an array nested tens
+    of thousands deep is valid JSON to a json module that will load it, and
+    repr() of the result is a RecursionError - which, raised inside a
+    renderer, is a 500 for the whole page about a run that is fine. Whether
+    such a file loads at all depends on the interpreter: driven on this
+    machine, CPython 3.15 loads 60,000 to 100,000 levels and 3.9 refuses
+    anything past about a thousand, so the suite's own Python never saw it.
+
+    `quote` asks for repr() of a string as well, which is what makes a
+    trailing newline or a stray space visible in a sentence that says two
+    values differ.
+    """
+    if val is None and not quote:
+        return ""
+    if isinstance(val, str) and not quote:
+        return clip(val, limit)
+    try:
+        return clip(repr(val), limit)
+    except RecursionError:
+        return "a JSON %s nested too deeply to print" % (
+            "object" if isinstance(val, dict) else "array")
+
+
 def stamp_epoch(s):
     """Seconds since the epoch for a '%Y-%m-%dT%H:%M:%S' engine stamp.
 
@@ -900,6 +1003,205 @@ def valid_pid(pid):
     if isinstance(pid, int) and 0 < pid < 2 ** 31:
         return pid
     return None
+
+
+def build_digest(holder, key):
+    """A build digest out of somebody else's JSON, as (kind, value).
+
+    `ok`        value is the digest: a str of lower-case hex, sha256 long -
+                the only shape the engine's own hexdigest has.
+    `absent`    the key is not there, and value is None. That is the ordinary
+                state of a run record, or a `describe --json`, from an engine
+                that predates the key. It is NOT a mismatch.
+    `unusable`  the key is there and holds anything else: the engine's own
+                "unknown" for a file it could not read, a null, a number, a
+                list, a digest in upper case, one with a space after it, one a
+                character short. value is what was found, as bounded text.
+                Never an error: this page is about a run, and a record that
+                names its build badly is still a record of a run.
+
+    NOTHING IS NORMALISED. Stripping the space or lowering the case would let
+    the page print, and then call equal or different, a string that is in
+    neither file - and the engine writes exactly one shape, so anything else
+    did not come from it as written. It is reported as found instead.
+
+    This validates a SHAPE. It cannot authenticate a state file, and nothing
+    downstream may read `ok` as "the engine wrote this".
+    """
+    if not isinstance(holder, dict) or key not in holder:
+        return "absent", None
+    val = holder[key]
+    if isinstance(val, str) and DIGEST_RE.fullmatch(val):
+        return "ok", val
+    # 80 and not the 40 used elsewhere for a stray value: a string that is
+    # ALMOST a digest - the right hex in upper case, or with a newline after
+    # it - is then shown whole, flaw included, and repr() is what makes a
+    # trailing newline visible at all. shown() and not clip(repr()): the
+    # value can be a container, and "never an error" has to survive one that
+    # is nested too deeply to print.
+    return "unusable", shown(val, 80, quote=True)
+
+
+def digest_label(source):
+    """The few words that stand beside a version wherever one is printed."""
+    kind, val = source
+    if kind == "ok":
+        return "source %s" % val[:DIGEST_SHORT]
+    if kind == "absent":
+        return "no source digest"
+    return "source digest not usable"
+
+
+# What build_view() can conclude, as two closed vocabularies. `digests` is the
+# sound half and `versions` is the half this page had on its own until the
+# engine began recording a digest; neither has a value meaning "newer".
+BUILD_DIGESTS = ("same", "different", "uncompared")
+BUILD_VERSIONS = ("same", "different", "unnamed")
+
+NOT_A_DIGEST = ("which is not a sha256 in lower-case hex, so it is not "
+                "compared with anything")
+DIGEST_MEANS = ("Two digests that differ mean two files that differ, and that "
+                "is all they mean: they do not say which file is newer, or "
+                "whether the stage list is one of the things that changed.")
+
+
+def build_view(run, engine_version, engine_source):
+    """Whether this run record and the engine behind the stage list name the
+    same build. Decided once, here, as data; render_vitals only prints it.
+
+    The console asks whatever --metaannot points at for the stage graph, and
+    that need not be the engine that made the directory. This used to compare
+    the two VERSION strings and nothing else, and a version names a release,
+    not a build: the v0.7.2 tag and the commit that added the digest both
+    report 0.7.2, so a directory written by the first and watched through the
+    second compared equal and the page said nothing - in exactly the case the
+    sentence was for. The engine now reports the sha256 of its own file on
+    both sides, and that is what is compared wherever both sides have one.
+
+    WHAT EACH OUTCOME MAY SAY, because every sentence below is held to it:
+
+    * digests DIFFERENT - the two files are not the same bytes. Not which is
+      newer: nothing here orders two builds, and the sentence this replaces
+      said "the newer one's idea of the pipeline" about a table that is the
+      --metaannot engine's idea whichever of the two is newer. Not that the
+      stage list differs: a build that changed one log message has a new
+      digest and the same stages.
+    * digests SAME - the run record names the digest the engine reports. The
+      same file, then, as far as both reports go; not the same Python, tools,
+      databases or config, none of which is in a digest of one source file.
+      Said by saying nothing, as the matching case always has been - unless
+      the version strings disagree across an equal digest, which one file
+      cannot do, and then THAT is said.
+    * digests UNCOMPARED - one side has no usable digest, so only the version
+      strings are left. Absent is not a mismatch and raises no warning; but
+      agreeing version strings are not a match either - that is the defect -
+      so the page says the comparison was the weak one instead of passing in
+      silence again. The pair above is this case: the tag wrote no digest, so
+      what that directory gets is this note and never the digest sentence.
+
+    The run record is `_run`: the LAST run to claim the directory. Stage
+    records left by earlier runs carry no digest at all, so no sentence here
+    says a DIRECTORY was written by a build - only what this record names.
+
+    `level` is "warn" for a difference found, "note" for a comparison that
+    could not be made on digests and found nothing on versions, None for
+    nothing to say. No outcome is an alert: vitals_alert() does not read this.
+    """
+    if not run:
+        return None
+    mine = build_digest(run, "source_sha256")
+    theirs = engine_source
+    raw = run.get("version")
+    # `is None or == ""`, not truthiness: a version of 0, false or [] is a
+    # version the record NAMES, badly, and the header line prints it. Calling
+    # it "no version" put two sentences on one page that disagreed.
+    versions = ("unnamed" if raw is None or raw == "" else
+                "same" if raw == engine_version else "different")
+    rv, ev = shown(raw, 40), shown(engine_version, 40)
+    if versions == "different" and not (
+            isinstance(raw, str) and re.fullmatch(r"[!-~]{1,40}", raw)):
+        # Anything but a short printable token is shown as repr(), for the
+        # reason build_digest() shows a near-digest that way: "0.7.2\n" and
+        # "0.7.2" are different strings that a browser prints as one token,
+        # under a sentence saying they differ.
+        rv = shown(raw, 80, quote=True)
+    out = {"digests": "uncompared", "versions": versions, "level": None,
+           "text": None, "run_source_kind": mine[0], "run_source": mine[1],
+           "engine_source_kind": theirs[0], "engine_source": theirs[1]}
+    behind = "The stage list below comes from an engine reporting"
+    if mine[0] == "ok" and theirs[0] == "ok":
+        a, b = mine[1][:DIGEST_SHORT], theirs[1][:DIGEST_SHORT]
+        if mine[1] == theirs[1]:
+            out["digests"] = "same"
+            if versions == "different":
+                out["level"] = "warn"
+                out["text"] = (
+                    "This run record names the source digest that the engine "
+                    "behind the stage list below reports (%s), and a different "
+                    "version: %s against %s. One file has one version string, "
+                    "so these cannot all be right, and this console cannot say "
+                    "which is not." % (a, rv, ev))
+            return out
+        if a == b:
+            # Two digests that part company after the abbreviation. Printing
+            # the short form would put one token on the page twice under a
+            # sentence saying they differ.
+            a, b = mine[1], theirs[1]
+        out["digests"], out["level"] = "different", "warn"
+        if versions == "same":
+            out["text"] = (
+                "This run record names metaannot source %s. %s source %s. "
+                "Both give version %s, so the version string does not tell "
+                "them apart. %s" % (a, behind, b, rv, DIGEST_MEANS))
+        elif versions == "different":
+            out["text"] = (
+                "This run record names metaannot %s (source %s). %s metaannot "
+                "%s (source %s). Where the two differ, the table below is that "
+                "engine's idea of the pipeline and not necessarily the one "
+                "that ran. %s" % (rv, a, behind, ev, b, DIGEST_MEANS))
+        else:
+            out["text"] = (
+                "This run record names metaannot source %s and no version. %s "
+                "metaannot %s (source %s). %s"
+                % (a, behind, ev, b, DIGEST_MEANS))
+        return out
+    why = []
+    if mine[0] == "ok":
+        why.append("This run record names metaannot source %s."
+                   % mine[1][:DIGEST_SHORT])
+    elif mine[0] == "absent":
+        why.append("This run record carries no source digest. Every record "
+                   "written before the engine began recording one looks like "
+                   "this.")
+    else:
+        why.append("This run record gives its source digest as %s, %s."
+                   % (mine[1], NOT_A_DIGEST))
+    if theirs[0] == "absent":
+        why.append("The engine behind the stage list below reports no source "
+                   "digest.")
+    elif theirs[0] == "unusable":
+        why.append("The engine behind the stage list below reports its source "
+                   "digest as %s, %s." % (theirs[1], NOT_A_DIGEST))
+    if versions == "different":
+        out["level"] = "warn"
+        why.append(
+            "The record names metaannot %s and the stage list below comes "
+            "from metaannot %s. Where the two differ, the table below is the "
+            "second one's idea of the pipeline and not necessarily the one "
+            "that ran; which of them is newer is not something this console "
+            "works out." % (rv, ev))
+    elif versions == "same":
+        out["level"] = "note"
+        why.append(
+            "That leaves the version strings, which agree (%s) — and one "
+            "version string can cover more than one build, so their agreeing "
+            "does not show that the builds do." % rv)
+    else:
+        out["level"] = "note"
+        why.append("The record names no version either, so nothing here ties "
+                   "it to the engine behind the stage list below.")
+    out["text"] = " ".join(why)
+    return out
 
 
 def run_is_over(run):
@@ -1864,6 +2166,8 @@ def project_view(project, python, script, with_outputs=True, log=True):
         "log_size": log_stat.st_size if log_stat else None,
         "log_why": log_why,
         "run": run,
+        "build": build_view(run, project.contract.version,
+                            project.contract.source),
         "cfg_run_known": isinstance(cfg_run, dict),
         "cfg_note": cfg_note,
         "rows": rows,
@@ -2556,13 +2860,29 @@ def page(title, body):
         '<script src="/app.js"></script></body></html>' % (esc(title), body))
 
 
+def digest_html(source):
+    """digest_label() in parentheses, with the whole digest one hover away.
+
+    The abbreviation is for reading and the title is for checking: `shasum -a
+    256 metaannot.py` prints the whole thing, and a page that showed only the
+    front of it would leave the reader comparing by prefix, which is the one
+    comparison this file never makes itself.
+    """
+    kind, val = source
+    if kind == "ok":
+        return ('(source <span title="%s">%s</span>)'
+                % (esc(val), esc(val[:DIGEST_SHORT])))
+    return "(%s)" % esc(digest_label(source))
+
+
 def top_bar(contract, extra=""):
     return (
         '<header class="top"><h1>metaannot console</h1>'
         '<span class="ro">read-only</span>'
-        '<span class="muted small">console %s · engine %s · describe schema %s '
-        '· signatures v%s</span>%s</header>'
+        '<span class="muted small">console %s · engine %s %s · describe '
+        'schema %s · signatures v%s</span>%s</header>'
         % (esc(CONSOLE_VERSION), esc(contract.version),
+           digest_html(contract.source),
            esc(contract.describe_version), esc(contract.signature_version),
            extra))
 
@@ -2931,21 +3251,35 @@ def render_vitals(v):
     now = time.time()
     head = ""
     if run:
-        head = ('<p class="small muted mono">run %s · metaannot %s · pid %s on '
-                '%s · started %s</p>'
-                % (esc(run.get("run_id")), esc(run.get("version")),
-                   esc(run.get("pid")), esc(run.get("host")),
-                   esc(run.get("started"))))
+        # `build` is decided in project_view(), by build_view(), so the page
+        # and /api/project cannot disagree about it. A view built by hand
+        # without one prints the version alone and says nothing.
+        build = v.get("build") or {}
+        head = ('<p class="small muted mono">run %s · metaannot %s%s · pid %s '
+                'on %s · started %s</p>'
+                # shown(), field by field: these are strings out of a state
+                # file, the fragment is refetched every few seconds, and the
+                # digest beside them is bounded - a 4 MB `version` made a 4 MB
+                # line here, and a nested one raised.
+                % (esc(shown(run.get("run_id"), 80)),
+                   esc(shown(run.get("version"), 40)),
+                   " " + digest_html((build["run_source_kind"],
+                                      build["run_source"]))
+                   if build else "",
+                   esc(shown(run.get("pid"), 40)),
+                   esc(shown(run.get("host"), 120)),
+                   esc(shown(run.get("started"), 60))))
         # The console asks whatever --metaannot points at for the stage graph,
         # and that need not be the engine that made this directory. Where the
         # two disagree, the table below may be describing a different pipeline
         # from the one that ran, and only the reader can judge how much.
-        if run.get("version") and run["version"] != v.get("engine_version"):
-            head += ('<p class="small">This directory was written by metaannot '
-                     '%s, and the stage list below comes from metaannot %s. '
-                     'Where the two differ, this table is the newer one\'s '
-                     'idea of the pipeline.</p>'
-                     % (esc(run["version"]), esc(v.get("engine_version"))))
+        # Muted when it is a note: a comparison that could not be made on
+        # digests and found nothing on versions is worth one quiet line and
+        # is not a warning.
+        if build.get("text"):
+            head += ('<p class="small%s">%s</p>'
+                     % (" muted" if build["level"] == "note" else "",
+                        esc(build["text"])))
         # The design's central premise is that the console runs on the host
         # that writes the directory, and nothing was said when it did not.
         # `describe --json` reports this machine's host, so this is free.
@@ -3085,12 +3419,18 @@ def render_project_body(v):
     else:
         note = ""
     if v.get("unknown_stages"):
-        # A directory written by a newer engine. These records were simply
-        # dropped, with no mention, whenever _run.version happened to match.
+        # Records for stages this contract has none for. NOT "a directory
+        # written by a newer engine", which this comment and the sentence
+        # under it both used to say: a stage record carries a run_id and no
+        # digest, so which run left these, and with what build, is not
+        # something this page knows - and the build line above can be naming
+        # the very same digest for the run and for the engine. They were
+        # simply dropped, with no mention, whenever _run.version happened to
+        # match.
         note += ('<p class="small failmark">The state file also has records '
                  'for %s, which this contract has no stage for. They are not '
-                 'in the table below — the engine that wrote this directory '
-                 'knows stages the one at --metaannot does not.</p>'
+                 'in the table below — whichever engine recorded them knows '
+                 'stages the one at --metaannot does not.</p>'
                  % esc(", ".join(v["unknown_stages"])))
     return (
         live_marker(v["heartbeat"]["running"], project_sig(v), vitals_alert(v))
@@ -3430,7 +3770,100 @@ class Handler(BaseHTTPRequestHandler):
 # 6. server - a 0700 UNIX socket, and nothing listening on a TCP port
 # ======================================================================
 
-class ConsoleServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+# What serving dereferences that not every platform has, and what each one is
+# FOR - because the refusal below prints the reason beside the name, and "no
+# fcntl" tells an operator nothing where "nothing stops a second console taking
+# this socket" does.
+#
+# THIS IS A LIST OF NAMES, NOT A LIST OF GUARANTEES. Having every name here
+# does not make a platform safe to serve on; lacking one makes it certain that
+# the code below would die on an AttributeError part-way through - after the
+# lock file exists, or after the bind - and that is what the gate prevents.
+#
+# WHERE "WINDOWS HAS NONE OF THEM" COMES FROM, name by name, because it is not
+# all from one place. CPython's documentation marks five Unix-only in so many
+# words: the fcntl module, os.getuid, os.O_NONBLOCK, signal.SIGHUP and
+# socketserver.UnixStreamServer ("not available on non-Unix platforms"). For
+# the other two it states a condition and does not mention Windows:
+# os.O_NOFOLLOW is "not present if they are not defined by the C library", and
+# for socket.AF_UNIX "If the AF_UNIX constant is not defined then this
+# protocol is unsupported". That a Windows build has neither is read off
+# CPython's SOURCE - Modules/socketmodule.h undefines AF_UNIX where
+# HAVE_SYS_UN_H is not set and PC/pyconfig.h leaves it unset; posixmodule.c
+# adds O_NOFOLLOW only under #ifdef - and off Microsoft's page for _open,
+# which lists no such flag. One more thing there is DEDUCED, and no name
+# stands for it: os.chmod on Windows "can only set the file's read-only flag",
+# so the mode bits os.stat reports cannot say which accounts reach a
+# directory, and why_not_private() could not vouch for one even if the rest
+# were supplied. None of it is measured. The one thing a Windows machine has
+# been seen to do with this file is fail on `import fcntl`.
+#
+# tests/test_console_contract.py holds this tuple to the code: every name the
+# file dereferences that Windows does not have must be here, and may be
+# dereferenced only on the serving side of the gate.
+SERVING_NEEDS = (
+    ("fcntl", "flock", "the lock that stops two consoles taking one socket"),
+    ("socket", "AF_UNIX", "the socket the page is served over"),
+    ("socketserver", "UnixStreamServer", "the server that binds it"),
+    ("os", "getuid", "whose directory, and whose socket, this is"),
+    ("os", "O_NOFOLLOW", "the lock is not opened through a planted symlink"),
+    ("os", "O_NONBLOCK", "nor through a planted FIFO"),
+    ("signal", "SIGHUP", "a dropped ssh session takes the socket down"),
+)
+
+
+def why_not_servable():
+    """None where this interpreter has every name serving dereferences;
+    otherwise the refusal, naming each one that is missing.
+
+    ASKED OF THE INTERPRETER, NOT OF ITS NAME. `os.name == "nt"` would be one
+    line and would be a claim about a platform nobody here has run this on;
+    hasattr() is a statement about the process in hand, it is what a test can
+    reproduce on POSIX by taking the names away, and it goes on being right if
+    a Python on Windows ever grows one of them without growing the rest.
+
+    What it does NOT establish: that a platform passing this is one where the
+    access control means anything. The names are necessary. On Linux and macOS
+    the rest is what why_not_private() and exposed_ancestor() check.
+    """
+    mods = {"fcntl": fcntl, "os": os, "signal": signal, "socket": socket,
+            "socketserver": socketserver}
+    missing = ["%s.%s - %s" % (mod, name, what)
+               for mod, name, what in SERVING_NEEDS
+               if not hasattr(mods[mod], name)]
+    if not missing:
+        return None
+    return ("this platform cannot serve the page. Serving stands on names "
+            "this Python does not have:\n    %s\n"
+            "The page goes out over a UNIX socket in a directory only this "
+            "account can reach, under a lock, and this console does not "
+            "serve without them: there is no TCP port to fall back to, by "
+            "decision. Run it on the POSIX host that writes the results "
+            "directories. The readers in this file need none of those names; "
+            "nothing here serves what they read."
+            % "\n    ".join(missing))
+
+
+def refuse_unless_servable():
+    """Raise the refusal above, or return. Called BEFORE anything is created:
+    refusing after creating is not refusing - see socket_path()."""
+    why = why_not_servable()
+    if why is not None:
+        raise Refuse(why)
+
+
+# Where `socket` has no AF_UNIX the standard library does not define
+# socketserver.UnixStreamServer at all - its own `if hasattr(socket,
+# "AF_UNIX")` - so a class statement that names it is an AttributeError at
+# IMPORT. It was the second thing that stopped this file importing on Windows,
+# and the one a guard on `import fcntl` alone would have uncovered rather than
+# fixed. `object` stands in the bases there so that the statement can run. It
+# is not a server and it is not a fallback: __init__ refuses before an
+# instance exists.
+_UnixStreamServer = getattr(socketserver, "UnixStreamServer", None)
+
+
+class ConsoleServer(socketserver.ThreadingMixIn, _UnixStreamServer or object):
     """UnixStreamServer, deliberately not HTTPServer.
 
     `HTTPServer.server_bind` does `host, port = self.server_address[:2]`, which
@@ -3449,6 +3882,7 @@ class ConsoleServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     server_name, server_port = "metaannot-console", 0
 
     def __init__(self, path, handler, console):
+        refuse_unless_servable()
         self.console = console
         self._slots = threading.BoundedSemaphore(MAX_CONNS)
         socketserver.UnixStreamServer.__init__(self, path, handler)
@@ -3733,8 +4167,9 @@ def banner(console, sock_path, out=sys.stdout):
         "directory." % CONSOLE_VERSION,
         "  socket    %s   (mode 0700, uid %d)" % (sock_path, uid),
         "  engine    %s %s" % (console.python, console.script),
-        "            metaannot %s, describe schema %s, signatures v%s"
-        % (console.contract.version, console.contract.describe_version,
+        "            metaannot %s (%s), describe schema %s, signatures v%s"
+        % (console.contract.version, digest_label(console.contract.source),
+           console.contract.describe_version,
            console.contract.signature_version),
     ]
     if console.projects:
@@ -3786,6 +4221,8 @@ def serve(console, sock_path, ready=None, stop=None, announce=None):
     flock, the 0700 bind, the shutdown and the unlink - rather than a
     look-alike assembled beside it.
     """
+    # Ahead of take_socket_name(), which CREATES the lock file.
+    refuse_unless_servable()
     lock_fd = take_socket_name(sock_path)
     try:
         srv = ConsoleServer(sock_path, Handler, console)
@@ -4099,6 +4536,9 @@ def socket_path(args):
 def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
+        # First: before the engine is forked for its contract, and before
+        # socket_path() goes looking for a runtime directory and makes one.
+        refuse_unless_servable()
         console = build(args)
         sock = socket_path(args)
         return serve(console, sock,

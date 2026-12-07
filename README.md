@@ -163,8 +163,12 @@ Windows failures. That one is gone: v0.4.0 rewrote
 separator-agnostic and passes on both. Stale-lock reclamation is no longer a
 Windows exception either: `_holder_is_alive` asks `OpenProcess`, which answers
 without touching the process, rather than `os.kill(pid, 0)`, which there calls
-`TerminateProcess`. The console's tests have never been run on Windows, so
-nothing here can say how they behave.
+`TerminateProcess`. The console's tests were run on Windows before
+`console/console.py` could be imported there, and nearly all of them errored
+on its `import fcntl` (`docs/memo-to-the-mac-session.md` has the counts).
+Nobody has run them there since that import was guarded, so how they behave
+now — the serving ones are written to skip through `why_not_servable()` — is
+deduced and not measured.
 
 Offline, and needs none of the external tools: where a stage shells out to
 hmmsearch, DIAMOND or MMseqs2 the binary is a stub on `PATH` that writes a
@@ -2228,11 +2232,15 @@ underscore, no stage is named that, and `--force` never clears it:
 a RELEASE and cannot name a BUILD: the machine that produced the 8-plex cohort
 holds five copies of this file that all say `0.2.0` and are four different
 builds, so a results directory carrying only a version string cannot be traced
-to the code that filled it. It is recorded and never compared — nothing in
-the cache or the resume decision reads it, because a digest that invalidated
-stages would make every edit to this file discard days of InterProScan, which
-is the failure `SIGNATURE_VERSION` exists to prevent. `"unknown"` when the file
-could not be read (zipimport, a frozen bundle, a copy already replaced).
+to the code that filled it. The engine records it and never compares it —
+nothing in the cache or the resume decision reads it, because a digest that
+invalidated stages would make every edit to this file discard days of
+InterProScan, which is the failure `SIGNATURE_VERSION` exists to prevent.
+`"unknown"` when the file could not be read (zipimport, a frozen bundle, a copy
+already replaced). The one reader that does compare it is the console, which
+sets it beside the digest of the engine it asked and prints a sentence when
+the two differ; that sentence decides nothing, and the console section below
+says what it can and cannot show.
 
 `argv` is `sys.argv` verbatim, so the `<script>` above is really the path of
 the `metaannot.py` that ran — useful when more than one copy is installed.
@@ -3044,7 +3052,7 @@ stdlib-only file — Python 3.9 or newer, nothing to install, deployable by `scp
 — and it serves one page: a list of the directories it watches, and per
 directory a stage table read out of `.metaannot_state.json`, a log tail, the
 lock, and what the run record says about itself. It is `CONSOLE_VERSION`
-`0.1.2`, and that number is deliberately not `__version__`: the console and the
+`0.1.3`, and that number is deliberately not `__version__`: the console and the
 engine ship in one repository but they are two programs with two audiences, and
 tying their versions together would mean either lying about one of them or
 bumping a number nobody asked about.
@@ -3082,6 +3090,64 @@ stages hash their database path by value, a console that hard-codes what a
 stage is named or where a state file lives drifts the day either changes, and
 the drift is invisible until somebody reads a stale answer off a page that
 looks authoritative. `docs/gui-design.md` is the design record for that choice.
+
+**It says when the engine it asked is not the build the run record names.**
+The stage list on the page comes from whatever `--metaannot` points at, and
+that need not be the `metaannot.py` that filled the directory. The console used
+to compare the two version strings and nothing else, which stayed silent in
+exactly the case it was for: one version string, several builds. It now
+compares `_run.source_sha256` with the `metaannot_source` that
+`describe --json` reported at startup, and prints the short form of each beside
+the version it belongs to — the run's in the header, the engine's in the top
+bar, abbreviated exactly as the `starting (source …)` line each run writes to
+its log.
+
+What that comparison can show is narrow, and the page is held to it. Two
+digests that differ mean two files that differ: not which is newer, which
+nothing in the console works out, and not that the stage list changed, because
+a build that edits one log message has a new digest and the same stages. Two
+that agree mean the record names the digest the engine reports — the same
+file, not the same Python, tools, databases or config — and the page says
+nothing, unless the version strings disagree across an equal digest, which one
+file cannot do, and then it says that. And it is the *run record* that is
+compared, which belongs to the last run to claim the directory: a stage record
+left there by an earlier run names no build at all.
+
+**Absent is not a mismatch.** A run record written before the engine recorded
+a digest has none, an engine older than the key reports none, and `"unknown"`
+or anything else that is not a whole sha256 in lower-case hex is not compared
+as one. In each of those cases the console falls back to the version strings
+and says that it did. A difference between them is still reported, without
+the old sentence's claim about which of the two is newer; where they agree, the
+page says so in one muted line rather than nothing, because agreeing version
+strings are precisely what has already been shown not to identify a build.
+The console does not hash the file at `--metaannot` itself. The digest that
+belongs with the stage list is the one reported by the process that supplied
+the stage list, and both are read once, at startup: replace that file under a
+running console and the stage list, and the digest printed beside it, stay the
+ones it asked for. One thing is asked again, of whatever is at `--metaannot` by
+then: each project's config — its `config.effective.yaml`, or the file
+`_run.config_path` names where there is none — goes through
+`describe --json --config` the first time the project is polled and again
+whenever that file changes. Only `config.run` is taken from that answer, which
+decides the rows that read OFF; the `metaannot_source` in it is compared with
+nothing, so that column can come from a build the top bar does not name.
+
+**Serving needs POSIX, and where there is none the console says so instead of
+half-starting.** The page goes out over a UNIX socket, under a `flock`, in a
+directory whose mode bits say who can reach it. Where the interpreter lacks any
+of the names that takes — native Windows — `console.py` is written to import,
+and its readers and renderers to run, because they need none of those names;
+but `main()` refuses by name before it forks the engine or creates anything,
+and there is no TCP port to fall back to, by decision. Until that
+gate existed the file could not be imported there at all: a bare
+`import fcntl`, and behind it a class statement naming
+`socketserver.UnixStreamServer`, which the standard library defines only where
+`socket` has `AF_UNIX`. **Nobody has run it on Windows.** That it imports
+there, and that its readers and renderers run there, is argued from CPython's
+documentation and source and from a test that takes those names away from a
+child interpreter on POSIX, and `tests/test_console_contract.py` says what
+that simulation cannot see.
 
 Run it on the host that writes the results directories — it reads local files,
 so it has to be where they are:
