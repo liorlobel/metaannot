@@ -93,9 +93,14 @@ def view_of(console, results, contract, **kw):
 
 
 @pytest.fixture
-def short_sock():
+def short_sock(serving):
     """AF_UNIX allows 104 bytes of path on macOS; pytest's tmp_path spends
-    most of that before the filename."""
+    most of that before the filename.
+
+    `serving` first: every test that asks for a socket path is about to bind,
+    lock or probe one, so where the console refuses to serve it is skipped
+    here, once, rather than failing on whichever POSIX name it reaches first.
+    """
     d = tempfile.mkdtemp(prefix="mac", dir="/tmp")
     try:
         yield os.path.join(d, "s.sock")
@@ -112,6 +117,37 @@ class UnixConn(http.client.HTTPConnection):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(30)
         self.sock.connect(self._path)
+
+
+# What a READER test needs from the platform beyond an importable console.
+# The serving tests are skipped through the `serving` fixture instead; these
+# are the ones that never go near the socket and still cannot run everywhere.
+needs_mkfifo = pytest.mark.skipif(
+    not hasattr(os, "mkfifo"),
+    reason="there is no os.mkfifo here to plant the FIFO this test is about")
+# DEDUCED, NOT MEASURED: read off the os.chmod documentation, on a machine
+# that is not the one it describes. If one of these would in fact have passed
+# on Windows the marker is wrong and worth removing.
+needs_chmod_000 = pytest.mark.skipif(
+    os.name == "nt",
+    reason="chmod 000 is how this test makes a directory unreadable, and on "
+           "Windows os.chmod changes only the read-only flag, so the "
+           "directory stays readable and the premise never holds")
+
+
+@pytest.fixture
+def symlinks(tmp_path_factory):
+    """Skip where this account may not create a symlink - asked, not assumed.
+
+    Windows grants that to administrators and to Developer Mode and refuses
+    everyone else with an OSError, so the platform's name does not answer it
+    and the machine is asked instead.
+    """
+    d = tmp_path_factory.mktemp("symlink-probe")
+    try:
+        os.symlink(str(d), str(d / "link"))
+    except (OSError, NotImplementedError, AttributeError) as e:
+        pytest.skip("this account cannot create a symlink here: %s" % e)
 
 
 # ----------------------------------------------------------------------
@@ -804,6 +840,7 @@ def test_an_over_long_socket_path_is_named_not_left_to_bind(console, tmp_path):
     assert "--socket" in str(e.value)
 
 
+@pytest.mark.usefixtures("serving")
 def test_runtime_dir_skips_a_directory_that_is_not_private(console, tmp_path,
                                                            capsys):
     wide = tmp_path / "wide"
@@ -1026,6 +1063,7 @@ def test_an_engine_that_cannot_describe_refuses_with_the_command(console,
     assert "kaboom" in str(e.value)
 
 
+@pytest.mark.usefixtures("serving")
 def test_the_banner_names_the_forward_the_operator_has_to_type(console,
                                                                contract):
     import io
@@ -1412,6 +1450,7 @@ def test_a_real_pid_still_hands_over_the_ps_line(console, pid, want):
 # 3. every file this console opens is one it does not control
 # ----------------------------------------------------------------------
 
+@needs_mkfifo
 def test_a_fifo_in_place_of_a_state_file_does_not_block_a_read(console,
                                                                tmp_path,
                                                                contract):
@@ -1481,6 +1520,7 @@ def test_a_fifo_state_file_does_not_wedge_every_route_including_app_css(
         thread.join(10)
 
 
+@needs_mkfifo
 def test_a_fifo_in_place_of_a_log_is_not_read_either(console, tmp_path,
                                                      contract):
     d = tmp_path / "logfifo" / "results"
@@ -1539,6 +1579,7 @@ def test_the_socket_lock_refuses_an_existing_file_reached_by_symlink(
     assert victim.read_text(encoding="utf-8") == "mine"
 
 
+@pytest.mark.usefixtures("serving")
 def test_runtime_dir_does_not_accept_a_symlink_to_a_private_directory(
         console, tmp_path):
     """The build report says the runtime directory must lstat as a 0700
@@ -1552,6 +1593,7 @@ def test_runtime_dir_does_not_accept_a_symlink_to_a_private_directory(
         console.runtime_dir(candidates=[str(link)])
 
 
+@pytest.mark.usefixtures("serving")
 def test_an_explicit_socket_in_a_world_writable_directory_is_refused(
         console, tmp_path):
     """The bind-failure message tells the operator to pass
@@ -1575,6 +1617,7 @@ def test_an_explicit_socket_in_a_world_writable_directory_is_refused(
     assert "~/.cache/metaannot-console" in str(e.value)
 
 
+@pytest.mark.usefixtures("serving")
 def test_an_explicit_socket_in_a_private_directory_is_accepted(console,
                                                                tmp_path):
     d = tmp_path / "tight"
@@ -1655,12 +1698,13 @@ def test_an_empty_state_file_is_not_reported_as_a_fresh_directory(
     assert "There is no state file here yet" not in html
 
 
+@needs_chmod_000
 def test_an_unreadable_results_directory_is_not_reported_as_an_empty_one(
         console, tmp_path, contract):
     """chmod 000: the state and lock readers said "Permission denied" while
     the vitals line said "There is no log file in this directory", because
     stat_or_none folded EACCES into None."""
-    if os.getuid() == 0:
+    if hasattr(os, "getuid") and os.getuid() == 0:
         pytest.skip("root reads everything")
     d = tmp_path / "locked" / "results"
     d.mkdir(parents=True)
@@ -2025,6 +2069,7 @@ def test_a_console_with_no_root_says_the_list_cannot_change(console, results,
     assert "re-scanned" not in html
 
 
+@pytest.mark.usefixtures("serving")
 def test_the_banner_says_whether_the_watched_list_can_change(console, results,
                                                              contract):
     import io
@@ -2042,6 +2087,7 @@ def test_the_banner_says_whether_the_watched_list_can_change(console, results,
     assert "keeps its number" in out2.getvalue()
 
 
+@pytest.mark.usefixtures("symlinks")
 def test_discovery_follows_a_symlinked_dataset_directory(console, tmp_path,
                                                           contract):
     """`<root>/DatasetA -> /mnt/nvme/DatasetA` is an ordinary way to keep one
@@ -2064,6 +2110,7 @@ def test_discovery_follows_a_symlinked_dataset_directory(console, tmp_path,
                              str(root / "DatasetB" / "results")]
 
 
+@pytest.mark.usefixtures("symlinks")
 def test_discovery_follows_a_symlink_straight_at_a_results_directory(
         console, tmp_path, contract):
     elsewhere = tmp_path / "other_mount" / "DatasetA" / "results"
@@ -2077,6 +2124,7 @@ def test_discovery_follows_a_symlink_straight_at_a_results_directory(
         [str(root / "DatasetC")]
 
 
+@pytest.mark.usefixtures("symlinks")
 def test_discovery_still_refuses_to_loop_through_a_symlink(console, tmp_path,
                                                            contract):
     root = tmp_path / "loop"
@@ -2254,9 +2302,13 @@ def test_main_prints_the_refusal_and_no_banner(console, short_sock, capsys,
 def test_a_shared_path_prefix_is_trimmed_from_the_left_not_the_right(console):
     """With /data/runs/<dataset>/results every row showed the identical shared
     prefix and CSS ellipsis cut off exactly the discriminating segment."""
-    assert console.elide_path("/data/runs/Cohort_B/results") == \
-        "…/Cohort_B/results"
-    assert console.elide_path("/short") == "/short"
+    # Built with os.sep, because elide_path() splits on it: written as a
+    # POSIX literal this asserted that a path with no separator in it comes
+    # back shortened, which on Windows it rightly does not.
+    deep = os.sep.join(["", "data", "runs", "Cohort_B", "results"])
+    assert console.elide_path(deep) == \
+        "…" + os.sep + os.sep.join(["Cohort_B", "results"])
+    assert console.elide_path(os.sep + "short") == os.sep + "short"
     assert "text-overflow" not in console.PAGE_CSS.split(".path {", 1)[1] \
         .split("}", 1)[0]
 
@@ -2302,6 +2354,7 @@ def test_newest_activity_never_names_a_directory_nobody_ran_in(console,
     assert "(touched)" not in view["summary"]
 
 
+@needs_mkfifo
 def test_a_config_path_that_is_not_a_regular_file_is_never_handed_to_the_engine(
         console, results, contract, tmp_path):
     """`_run.config_path`, read out of the watched directory's own state file,
@@ -2429,8 +2482,12 @@ def test_one_project_forks_describe_once_however_many_tabs_open_at_once(
 # ----------------------------------------------------------------------
 
 @pytest.fixture
-def loose_tmp():
-    """A short-pathed scratch directory, and its contents afterwards."""
+def loose_tmp(serving):
+    """A short-pathed scratch directory, and its contents afterwards.
+
+    `serving` first, for the reason short_sock gives: every test that asks for
+    this is deciding where a socket may be put, by uid and mode bits.
+    """
     d = tempfile.mkdtemp(prefix="mcs", dir="/tmp")
     try:
         yield d
@@ -3174,6 +3231,7 @@ def test_an_output_missing_from_a_finished_stage_is_not_still_coming(console,
     assert "not written yet" not in row
 
 
+@needs_chmod_000
 def test_a_results_directory_this_account_cannot_read_is_still_discovered(
         console, tmp_path, contract):
     """os.path.exists() is False on EACCES, so a group-unreadable results

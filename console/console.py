@@ -32,11 +32,17 @@ work, names the evidence, hands over the `ps` line, and leaves the verdict to
 the person reading it. There is no --force-unlock here and there is no button
 that acts.
 
-Python 3.9+, standard library only.
+Python 3.9+, standard library only. SERVING NEEDS POSIX: an AF_UNIX socket, a
+flock, and a directory whose mode bits say who can reach it. Where the
+interpreter has none of those - native Windows - this file still imports and
+its readers and renderers work, because they are functions of bytes and dicts;
+serving is refused there by name, before anything is created, and nothing is
+bound in its place. See why_not_servable(). Nobody has run this file on
+Windows: that it imports there is argued from the standard library's
+documentation and from a simulation on POSIX, not measured.
 """
 
 import argparse
-import fcntl
 import hashlib
 import html
 import json
@@ -53,7 +59,23 @@ import time
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
-CONSOLE_VERSION = "0.1.2"
+# POSIX only, and this file has to IMPORT where there is none. A bare `import
+# fcntl` up there killed the module on Windows before one line of it ran, so
+# every test that asks for the console errored on the import and not one of the
+# readers below - which touch no socket and take no lock - could be exercised
+# there at all.
+#
+# THE GUARD BUYS THE IMPORT AND NOTHING ELSE. There is no Windows fallback for
+# what fcntl is here for: flock is what stops two consoles taking one socket,
+# and with the name set to None there is no lock to take. So this is one of
+# the things why_not_servable() asks about, and serving is refused where the
+# answer is no. Do not add a branch that serves without it.
+try:
+    import fcntl
+except ImportError:                                # Windows
+    fcntl = None
+
+CONSOLE_VERSION = "0.1.3"
 
 # The log tail is read by seeking to (size - window), never by reading the file:
 # these logs run for days and reach hundreds of megabytes. 256 KB is far more
@@ -332,6 +354,27 @@ def lstat_or_none(path):
         return None
 
 
+# Two flags of the read open that are not attributes of `os` on every platform.
+# They are getattr()s because an AttributeError inside open_regular() is an
+# AttributeError in every reader this file has.
+#
+# O_NONBLOCK is what makes the open of a FIFO return - see open_regular(). It
+# is 0 where the platform has no such flag, and THERE THAT GUARANTEE IS GONE:
+# nothing bounds the open. S_ISREG on the descriptor still refuses a pipe or a
+# device before a byte is read. Whether anything a Windows path can name will
+# park an open has not been measured.
+#
+# O_BINARY is the one CPython's builtin open() adds for us on Windows and a
+# bare os.open() does not. It is 0 on POSIX, where every descriptor is binary
+# already. Without it every read below would go through a CRT text-mode
+# descriptor - CRLF translated, 0x1A read as end of file - underneath a log
+# tail that does its arithmetic in byte offsets against st_size. metaannot.py
+# found this same flag missing from its own readers; nothing in the suite can
+# reach a Windows CRT, so what is tested is that the flag is ASKED FOR.
+_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+_O_BINARY = getattr(os, "O_BINARY", 0)
+
+
 def open_regular(path):
     """(fd, stat, None) or (None, None, why). O_RDONLY, O_NONBLOCK, S_ISREG.
 
@@ -350,7 +393,7 @@ def open_regular(path):
     local file can cause.
     """
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        fd = os.open(path, os.O_RDONLY | _O_NONBLOCK | _O_BINARY)
     except FileNotFoundError:
         return None, None, "missing"
     except OSError as e:
@@ -3430,7 +3473,88 @@ class Handler(BaseHTTPRequestHandler):
 # 6. server - a 0700 UNIX socket, and nothing listening on a TCP port
 # ======================================================================
 
-class ConsoleServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+# What serving dereferences that not every platform has, and what each one is
+# FOR - because the refusal below prints the reason beside the name, and "no
+# fcntl" tells an operator nothing where "nothing stops a second console taking
+# this socket" does.
+#
+# THIS IS A LIST OF NAMES, NOT A LIST OF GUARANTEES. Having every name here
+# does not make a platform safe to serve on; lacking one makes it certain that
+# the code below would die on an AttributeError part-way through - after the
+# lock file exists, or after the bind - and that is what the gate prevents.
+# CPython's documentation gives Windows none of them. It also describes
+# something there that no name stands for: os.stat reports mode bits that say
+# nothing about which accounts can reach a directory, so why_not_private()
+# could not vouch for one even if the rest were supplied. Both sentences are
+# read off that documentation. The one thing a Windows machine has been seen
+# to do with this file is fail on `import fcntl`.
+#
+# tests/test_console_contract.py holds this tuple to the code: every name the
+# file dereferences that Windows does not have must be here, and may be
+# dereferenced only on the serving side of the gate.
+SERVING_NEEDS = (
+    ("fcntl", "flock", "the lock that stops two consoles taking one socket"),
+    ("socket", "AF_UNIX", "the socket the page is served over"),
+    ("socketserver", "UnixStreamServer", "the server that binds it"),
+    ("os", "getuid", "whose directory, and whose socket, this is"),
+    ("os", "O_NOFOLLOW", "the lock is not opened through a planted symlink"),
+    ("os", "O_NONBLOCK", "nor through a planted FIFO"),
+    ("signal", "SIGHUP", "a dropped ssh session takes the socket down"),
+)
+
+
+def why_not_servable():
+    """None where this interpreter has every name serving dereferences;
+    otherwise the refusal, naming each one that is missing.
+
+    ASKED OF THE INTERPRETER, NOT OF ITS NAME. `os.name == "nt"` would be one
+    line and would be a claim about a platform nobody here has run this on;
+    hasattr() is a statement about the process in hand, it is what a test can
+    reproduce on POSIX by taking the names away, and it goes on being right if
+    a Python on Windows ever grows one of them without growing the rest.
+
+    What it does NOT establish: that a platform passing this is one where the
+    access control means anything. The names are necessary. On Linux and macOS
+    the rest is what why_not_private() and exposed_ancestor() check.
+    """
+    mods = {"fcntl": fcntl, "os": os, "signal": signal, "socket": socket,
+            "socketserver": socketserver}
+    missing = ["%s.%s - %s" % (mod, name, what)
+               for mod, name, what in SERVING_NEEDS
+               if not hasattr(mods[mod], name)]
+    if not missing:
+        return None
+    return ("this platform cannot serve the page. Serving stands on names "
+            "this Python does not have:\n    %s\n"
+            "The page goes out over a UNIX socket in a directory only this "
+            "account can reach, under a lock, and this console does not "
+            "serve without them: there is no TCP port to fall back to, by "
+            "decision. Run it on the POSIX host that writes the results "
+            "directories. The readers in this file import and work here; "
+            "nothing here serves what they read."
+            % "\n    ".join(missing))
+
+
+def refuse_unless_servable():
+    """Raise the refusal above, or return. Called BEFORE anything is created:
+    refusing after creating is not refusing - see socket_path()."""
+    why = why_not_servable()
+    if why is not None:
+        raise Refuse(why)
+
+
+# Where `socket` has no AF_UNIX the standard library does not define
+# socketserver.UnixStreamServer at all - its own `if hasattr(socket,
+# "AF_UNIX")` - so a class statement that names it is an AttributeError at
+# IMPORT. It was the second thing that stopped this file importing on Windows,
+# and the one a guard on `import fcntl` alone would have uncovered rather than
+# fixed. `object` stands in the bases there so that the statement can run. It
+# is not a server and it is not a fallback: __init__ refuses before an
+# instance exists.
+_UnixStreamServer = getattr(socketserver, "UnixStreamServer", None)
+
+
+class ConsoleServer(socketserver.ThreadingMixIn, _UnixStreamServer or object):
     """UnixStreamServer, deliberately not HTTPServer.
 
     `HTTPServer.server_bind` does `host, port = self.server_address[:2]`, which
@@ -3449,6 +3573,7 @@ class ConsoleServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     server_name, server_port = "metaannot-console", 0
 
     def __init__(self, path, handler, console):
+        refuse_unless_servable()
         self.console = console
         self._slots = threading.BoundedSemaphore(MAX_CONNS)
         socketserver.UnixStreamServer.__init__(self, path, handler)
@@ -3786,6 +3911,8 @@ def serve(console, sock_path, ready=None, stop=None, announce=None):
     flock, the 0700 bind, the shutdown and the unlink - rather than a
     look-alike assembled beside it.
     """
+    # Ahead of take_socket_name(), which CREATES the lock file.
+    refuse_unless_servable()
     lock_fd = take_socket_name(sock_path)
     try:
         srv = ConsoleServer(sock_path, Handler, console)
@@ -4099,6 +4226,9 @@ def socket_path(args):
 def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
+        # First: before the engine is forked for its contract, and before
+        # socket_path() goes looking for a runtime directory and makes one.
+        refuse_unless_servable()
         console = build(args)
         sock = socket_path(args)
         return serve(console, sock,

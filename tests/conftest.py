@@ -91,6 +91,29 @@ def console():
     return mod
 
 
+@pytest.fixture
+def serving(console):
+    """Skip where the console itself refuses to serve, with its own reason.
+
+    For a test that binds, locks or places the socket. Asked of the console
+    and not of `os.name`, so the suite and the program cannot disagree about
+    where serving is possible: such a test runs exactly where `console.py`
+    would have gone on, and where it would have refused, what the test asserts
+    - a 0700 bind, a flock, a uid on a directory - cannot happen at all.
+
+    On Linux and macOS this never skips. That it skips on Windows, and that
+    the skip is the right outcome there, is deduced from why_not_servable()
+    and from a POSIX interpreter with those names taken away; nobody has run
+    it on Windows.
+    """
+    why = console.why_not_servable()
+    if why is not None:
+        lacks = [ln.split(" - ")[0].strip() for ln in why.splitlines()[1:]
+                 if ln.startswith("    ")]
+        pytest.skip("the console refuses to serve here, and this test is "
+                    "about serving: no " + ", ".join(lacks))
+
+
 # ----------------------------------------------------------------------
 # R availability
 # ----------------------------------------------------------------------

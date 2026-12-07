@@ -80,8 +80,9 @@ class UnixConn(http.client.HTTPConnection):
 
 
 @pytest.fixture
-def short_sock():
-    """A socket path short enough for sun_path.
+def short_sock(serving):
+    """A socket path short enough for sun_path - and, through `serving`, a
+    skip where the console would refuse to bind one at all.
 
     pytest's tmp_path is 100+ characters deep on macOS, and AF_UNIX allows 104
     there and 108 on Linux — which is exactly why the console checks the length
@@ -487,21 +488,50 @@ def test_the_console_never_imports_metaannot():
     assert "importlib" not in source(), "no back door either"
 
 
+# Standard-library modules that are simply not there on some platform. A
+# module the console imports may fail to import here ONLY if it is named in
+# this tuple and the console itself imports it under `except ImportError`.
+ABSENT_SOMEWHERE = ("fcntl",)
+
+
 def test_the_console_imports_only_the_standard_library():
-    """One file, deployable by scp, with no pip install behind it."""
+    """One file, deployable by scp, with no pip install behind it.
+
+    THIS TEST IMPORTED fcntl ITSELF, so on Windows it failed whatever the
+    console did - guarding the console's import would have left it red. A
+    module that is not importable here now passes only by name, from the tuple
+    above, and only where the console guards it; anything else that will not
+    import is still a failure, which is what stops "tolerate ImportError" from
+    letting a missing third-party package through.
+    """
     tree = ast.parse(source())
-    mods = set()
+    mods, guarded = set(), set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             mods |= {a.name.split(".")[0] for a in node.names}
         if isinstance(node, ast.ImportFrom):
             assert node.level == 0, "no relative imports: there is no package"
             mods.add((node.module or "").split(".")[0])
+        if isinstance(node, ast.Try) and any(
+                getattr(h.type, "id", None) == "ImportError"
+                for h in node.handlers):
+            guarded |= {a.name.split(".")[0] for stmt in node.body
+                        if isinstance(stmt, ast.Import) for a in stmt.names}
     stdlib = os.path.dirname(os.__file__)
     for name in sorted(mods):
         if name in sys.builtin_module_names:
             continue
-        mod = __import__(name)
+        try:
+            mod = __import__(name)
+        except ImportError:
+            assert name in ABSENT_SOMEWHERE and name in guarded, (
+                "%s does not import here. Either it is not standard library, "
+                "or the console imports it with no `except ImportError`."
+                % name)
+            # Where the interpreter can name its own standard library, ask it.
+            known = getattr(sys, "stdlib_module_names", None)
+            assert known is None or name in known, name
+            continue
         path = getattr(mod, "__file__", "") or ""
         assert path.startswith(stdlib), "%s is not stdlib: %s" % (name, path)
         assert "site-packages" not in path
@@ -697,6 +727,24 @@ def test_every_reader_opens_non_blocking_and_checks_it_is_a_regular_file():
     assert opens, "no os.open in the console at all"
     for name, flags in opens:
         assert "O_NONBLOCK" in flags, "%s opens without O_NONBLOCK" % name
+    # THAT LOOP READS A NAME, NOT A VALUE. The read open says `_O_NONBLOCK`
+    # now, because `os.O_NONBLOCK` is not an attribute everywhere, and a name
+    # bound to 0 satisfied the loop - driven: with `_O_NONBLOCK = 0` this test
+    # passed while the FIFO tests in test_console.py hung. So the binding is
+    # pinned as well. What is still not visible from here is the flag's VALUE
+    # on the platform in hand; where there is an os.mkfifo, those FIFO tests
+    # are what fail when it is zero.
+    binds = {t.id: ast.dump(node.value) for node in tree.body
+             if isinstance(node, ast.Assign) for t in node.targets
+             if isinstance(t, ast.Name)}
+    for flag in ("O_NONBLOCK", "O_BINARY"):
+        want = ast.dump(ast.parse('getattr(os, "%s", 0)' % flag,
+                                  mode="eval").body)
+        assert binds.get("_" + flag) == want, (
+            "_%s is not `getattr(os, %r, 0)`: %s"
+            % (flag, flag, binds.get("_" + flag)))
+    read = [f for n, f in opens if n == "open_regular"][0]
+    assert "_O_BINARY" in read, "the read open does not ask for O_BINARY"
     # exactly one function opens files out of a watched directory
     readers = [n for n, f in opens if "O_CREAT" not in f]
     assert readers == ["open_regular"], readers
@@ -744,6 +792,7 @@ def test_no_command_string_is_built_from_an_unvalidated_field():
 # layer four: the socket itself is never allowed near a results directory
 # ----------------------------------------------------------------------
 
+@pytest.mark.usefixtures("serving")
 def test_no_socket_can_be_bound_inside_a_watched_directory(console, ran,
                                                            capsys):
     """The AST scan and the snapshot are both blind to this one, which is why
@@ -768,6 +817,7 @@ def test_no_socket_can_be_bound_inside_a_watched_directory(console, ran,
     assert not os.path.exists(os.path.join(ran, "console.sock.lock"))
 
 
+@pytest.mark.usefixtures("serving")
 def test_no_socket_directory_is_created_by_naming_one(console, tmp_path):
     """`--socket <root>/DatasetZ/results/c.sock` created a results directory at
     0700 with a stray lock file in it, which a run started into that path
@@ -957,3 +1007,446 @@ def test_a_parked_output_is_not_offered_to_the_console_as_work_in_progress(
     assert parked, "nothing was parked, so there is nothing to check here"
     assert console.newest_part_file(out) is None, \
         "the console reads a parked output as the live run's work in progress"
+
+
+# ----------------------------------------------------------------------
+# an interpreter without the POSIX names
+# ----------------------------------------------------------------------
+#
+# `console/console.py` could not be IMPORTED on Windows: a bare `import fcntl`
+# at the top, and a class statement naming `socketserver.UnixStreamServer`,
+# which the standard library defines only where `socket` has AF_UNIX. Linux CI
+# could see neither, and macOS cannot either, so the import is tested here by
+# taking the names away from a child interpreter and importing the console in
+# it.
+#
+# WHAT THAT IS, AND WHAT IT IS NOT. It is this platform with some names
+# removed. It shows that the module body runs without them, that the readers
+# and renderers run without them, and that serving refuses by name before it
+# creates anything. It is NOT Windows: os.path is still posixpath, files are
+# still opened by a POSIX kernel, no CRT text mode exists to translate a byte,
+# os.replace and file sharing behave as they do here, and stderr is not a
+# cp1252 console. Which names Windows lacks is transcribed below from CPython's
+# documentation and nobody here has measured it; a name filed under the wrong
+# heading is a hole this cannot see. Only a run on Windows closes that.
+
+# Every standard-library name the console's code dereferences, by whether
+# Windows has it. NEGATIVE SPACE: a name in neither set fails the test below,
+# so a new `os.something` cannot arrive unclassified - and the names under
+# WINDOWS_LACKS are exactly what the child interpreter is denied, so the list
+# the simulation removes cannot fall behind the code it is simulating for.
+WINDOWS_LACKS = frozenset("""
+fcntl.LOCK_EX fcntl.LOCK_NB fcntl.flock
+os.O_NOFOLLOW os.O_NONBLOCK os.getuid
+signal.SIGHUP
+socket.AF_UNIX
+socketserver.UnixStreamServer
+""".split())
+WINDOWS_HAS = frozenset("""
+argparse.ArgumentParser argparse.ArgumentTypeError
+hashlib.sha256
+html.escape
+http.server.BaseHTTPRequestHandler
+json.dumps json.loads
+os.O_CREAT os.O_RDONLY os.O_RDWR os.SEEK_SET os.close os.environ os.fsencode
+os.fstat os.lseek os.lstat os.mkdir os.open os.pardir os.read os.scandir
+os.sep os.stat os.umask os.unlink
+os.path.abspath os.path.basename os.path.dirname os.path.exists
+os.path.expanduser os.path.isdir os.path.join os.path.realpath
+os.path.relpath os.path.split os.path.splitext
+re.compile re.fullmatch
+signal.SIGINT signal.SIGTERM signal.SIG_IGN signal.getsignal signal.signal
+socket.SOCK_STREAM socket.gethostname socket.socket socket.timeout
+socketserver.ThreadingMixIn
+stat.S_ISDIR stat.S_ISLNK stat.S_ISREG stat.S_ISSOCK stat.S_ISVTX
+subprocess.PIPE subprocess.TimeoutExpired subprocess.run
+sys.exc_info sys.executable sys.exit sys.stderr sys.stdout
+threading.BoundedSemaphore threading.Event threading.Lock threading.Thread
+time.localtime time.mktime time.monotonic time.sleep time.strftime
+time.strptime time.time
+urllib.parse.parse_qs urllib.parse.urlparse
+""".split())
+# The definitions that sit behind the gate: main() and serve() refuse before
+# any of them runs, and ConsoleServer refuses in its own __init__.
+SERVING_SIDE = frozenset(("ConsoleServer", "banner", "runtime_dir", "serve",
+                          "socket_path", "take_socket_name"))
+
+
+def stdlib_names_by_site():
+    """{dotted name: {where it is dereferenced}}.
+
+    An attribute chain hanging off a name the console imports, cut to
+    `module.attribute` (`os.path.attribute` for os.path), plus the names it
+    takes with `from module import name`. "Where" is the top-level function
+    or class whose BODY CODE reaches it at run time - or None for anything
+    evaluated while the module is being imported, which is more than module
+    scope: the bases of a class statement, a decorator, a default argument
+    and the statements of a class body all run at import, and the second
+    thing that broke the Windows import was exactly a base class. What this
+    cannot see is a name reached some other way: through an alias, or a
+    getattr() with a computed string.
+    """
+    tree = ast.parse(source())
+    mods, sites = set(), {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods |= {(a.asname or a.name).split(".")[0] for a in node.names}
+        if isinstance(node, ast.ImportFrom):
+            for a in node.names:
+                sites.setdefault("%s.%s" % (node.module, a.name), set())
+
+    def visit(node, where, top):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                             ast.Lambda)):
+            inner = top if where is None else where
+            for field, value in ast.iter_fields(node):
+                for child in (value if isinstance(value, list) else [value]):
+                    if isinstance(child, ast.AST):
+                        # the body runs when it is called; the rest - the
+                        # decorators, the defaults - runs where the def does
+                        visit(child, inner if field == "body" else where, top)
+            return
+        if isinstance(node, ast.Attribute):
+            parts, cur = [], node
+            while isinstance(cur, ast.Attribute):
+                parts.append(cur.attr)
+                cur = cur.value
+            if isinstance(cur, ast.Name) and cur.id in mods:
+                parts.reverse()
+                deep = cur.id == "os" and parts[0] == "path" and len(parts) > 1
+                sites.setdefault(
+                    ".".join([cur.id] + parts[:2 if deep else 1]),
+                    set()).add(where)
+                return
+        for child in ast.iter_child_nodes(node):
+            visit(child, where, top)
+
+    for top in tree.body:
+        visit(top, None, getattr(top, "name", "module scope"))
+    sites.pop("os.path", None)         # the parent of every os.path.<name>
+    return sites
+
+
+def serving_needs():
+    """The console's own SERVING_NEEDS tuple, read as `module.name` strings."""
+    for node in ast.parse(source()).body:
+        if isinstance(node, ast.Assign) and any(
+                getattr(t, "id", None) == "SERVING_NEEDS"
+                for t in node.targets):
+            return {"%s.%s" % (e.elts[0].value, e.elts[1].value)
+                    for e in node.value.elts}
+    raise AssertionError("console.py no longer declares SERVING_NEEDS")
+
+
+def test_no_reader_and_no_import_touches_a_name_windows_does_not_have():
+    """The audit that found the second import-time dependency, kept running.
+
+    The report of the Windows failure named `import fcntl` and proposed
+    guarding it. That would have moved the failure to the ConsoleServer class
+    statement, which nobody had listed because nobody had a list. This is the
+    list: every standard-library name the file dereferences is classified,
+    the ones Windows lacks may be dereferenced only behind the serving gate,
+    and the gate must ask about each of them.
+
+    The classification itself is the part nothing here checks - see the block
+    comment above.
+    """
+    sites = stdlib_names_by_site()
+    unclassified = sorted(set(sites) - WINDOWS_HAS - WINDOWS_LACKS)
+    assert not unclassified, (
+        "console.py dereferences %s and nothing here says whether Windows "
+        "has it. Look it up, file it under WINDOWS_HAS or WINDOWS_LACKS, and "
+        "if Windows lacks it keep it behind the serving gate."
+        % ", ".join(unclassified))
+    stale = sorted((WINDOWS_HAS | WINDOWS_LACKS) - set(sites))
+    assert not stale, (
+        "these names are classified and console.py no longer dereferences "
+        "them: %s" % ", ".join(stale))
+
+    astray = sorted((name, where or "at import")
+                    for name in WINDOWS_LACKS for where in sites[name]
+                    if where not in SERVING_SIDE)
+    assert not astray, (
+        "a name Windows does not have is dereferenced at import, or outside "
+        "the serving side where no gate stands in front of it: %s" % astray)
+
+    asked = serving_needs()
+    owed = {n for n in WINDOWS_LACKS if not n.startswith("fcntl.")}
+    owed.add("fcntl.flock")            # the module is the thing that is absent
+    assert asked == owed, (
+        "why_not_servable() asks about %s; the serving side dereferences %s. "
+        "A name it does not ask about is an AttributeError after the gate "
+        "has let the caller through." % (sorted(asked), sorted(owed)))
+
+
+# The child. It is written to a file and run, never imported here: it takes
+# names out of the standard library of the process it runs in.
+WINDOWS_SHAPE_PROBE = r"""
+import importlib.util
+import json
+import os
+import signal                                            # noqa: F401
+import socket                                            # noqa: F401
+import sys
+import traceback
+
+console_py, engine_py, work, lacks, absent = sys.argv[1:6]
+lacks, absent = lacks.split(","), absent.split(",")
+
+# subprocess FIRST. On this platform it needs POSIX names of its own, and it
+# must not meet the shape half-imported.
+import subprocess                                        # noqa: E402,F401
+
+for dotted in lacks:
+    mod, name = dotted.rsplit(".", 1)
+    if mod in absent:
+        sys.modules[mod] = None                          # importing it raises
+    elif mod != "socketserver":
+        __import__(mod)
+        vars(sys.modules[mod]).pop(name, None)
+# The standard library decides what socketserver is without AF_UNIX, not this
+# script: forget the module and let its own hasattr() run again.
+for name in ("socketserver", "http.server"):
+    sys.modules.pop(name, None)
+import socketserver                                      # noqa: E402,F401
+
+took = {}
+for dotted in lacks:
+    mod, name = dotted.rsplit(".", 1)
+    if mod in absent:
+        try:
+            __import__(mod)
+            took[dotted] = False
+        except ImportError:
+            took[dotted] = True
+    else:
+        took[dotted] = not hasattr(sys.modules[mod], name)
+
+# A platform that HAS O_BINARY, imitated on one that does not. The bit is
+# recorded and taken back off before the real open sees it, because here that
+# bit belongs to some other flag.
+FAKE_BINARY = not hasattr(os, "O_BINARY")
+if FAKE_BINARY:
+    os.O_BINARY = 0x8000
+opened = []
+real_open = os.open
+
+
+def recording_open(path, flags, *a, **k):
+    opened.append([os.path.basename(str(path)), flags])
+    return real_open(path, flags & ~0x8000 if FAKE_BINARY else flags, *a, **k)
+
+
+os.open = recording_open
+out = {"took": took, "o_binary": os.O_BINARY, "failed": {}}
+
+
+def stage(name):
+    # A raise is recorded under the stage's name and the next stage still
+    # runs, so each test reads the failure that is its own.
+    def run(fn):
+        try:
+            fn()
+        except BaseException:                            # noqa: BLE001
+            out["failed"][name] = traceback.format_exc()
+    return run
+
+
+def how_it_ends(fn):
+    try:
+        return "returned %r" % (fn(),)
+    except con.Refuse as e:
+        return "Refuse: %s" % e
+    except Exception as e:                               # noqa: BLE001
+        return "%s: %s" % (type(e).__name__, e)
+
+
+spec = importlib.util.spec_from_file_location("console_under_shape", console_py)
+con = importlib.util.module_from_spec(spec)
+sys.modules["console_under_shape"] = con
+results = os.path.join(work, "results")
+
+
+@stage("import")
+def _():
+    spec.loader.exec_module(con)
+
+
+@stage("readers")
+def _():
+    contract = con.Contract(con.run_describe(sys.executable, engine_py))
+    os.makedirs(results)
+    with open(os.path.join(results, contract.state_name), "w") as fh:
+        json.dump({contract.run_key: {
+            "run_id": "r", "version": contract.version, "host": "h",
+            "pid": 4242, "started": "2026-01-01T00:00:00",
+            "last_seen": "2026-01-01T00:00:30",
+            "last_seen_epoch": 1767225630.0, "heartbeat_s": 30,
+            "finished": None, "final_status": "running"}}, fh)
+    with open(os.path.join(results, contract.lock_name), "w") as fh:
+        json.dump({"pid": 4242, "host": "h",
+                   "started": "2026-01-01T00:00:00"}, fh)
+    with open(os.path.join(results, contract.log_name), "wb") as fh:
+        fh.write(b"[    0.1s] INFO  first\n"
+                 b"[    0.2s] WARN        pfam | second\n")
+    del opened[:]
+    project = con.Project(0, results, contract)
+    view = con.project_view(project, sys.executable, engine_py)
+    tail = con.tail_log(os.path.join(results, contract.log_name))
+    page = con.render_project(view, contract)
+    out.update(
+        names=[contract.state_name, contract.lock_name, contract.log_name],
+        opened=list(opened), stages=len(contract.stage_names),
+        state_status=view["state_status"], rows=len(view["rows"]),
+        lock_ps=con.lock_view(project).get("ps"),
+        tail_ok=tail["ok"], tail_off=tail["off"], tail_size=tail["size"],
+        log_lines=[r["text"] for r in con.parse_log(tail["text"])],
+        page_has_table="<thead>" in page,
+        page_has_traceback="Traceback" in page)
+
+
+@stage("serving")
+def _():
+    forks = []
+    describe = con.run_describe
+    con.run_describe = lambda *a, **k: (forks.append(1), describe(*a, **k))[1]
+    runtime = os.path.join(work, "runtime")
+    os.environ["XDG_RUNTIME_DIR"] = runtime
+    os.environ.pop("METAANNOT_CONSOLE_SOCK", None)
+    said = []
+
+    class Captured:
+        def write(self, text):
+            said.append(text)
+
+        def flush(self):
+            pass
+
+    def run_main():
+        real, sys.stderr = sys.stderr, Captured()
+        try:
+            return con.main([work, "--metaannot", engine_py,
+                             "--python", sys.executable])
+        finally:
+            sys.stderr = real
+
+    sock = os.path.join(work, "s.sock")
+    out.update(
+        main=how_it_ends(run_main), main_stderr="".join(said),
+        main_forked_the_engine=bool(forks),
+        main_made_a_runtime_dir=os.path.exists(runtime),
+        serve=how_it_ends(lambda: con.serve(None, sock)),
+        serve_left=sorted(n for n in os.listdir(work)
+                          if n.startswith("s.sock")),
+        server=how_it_ends(
+            lambda: con.ConsoleServer(sock, con.Handler, None)))
+
+
+json.dump(out, sys.stdout)
+"""
+
+
+@pytest.fixture(scope="module")
+def windows_shaped(tmp_path_factory):
+    """What one child interpreter reported after being denied WINDOWS_LACKS,
+    importing the console and using it."""
+    work = tmp_path_factory.mktemp("shape")
+    probe = work / "probe.py"
+    probe.write_text(WINDOWS_SHAPE_PROBE, encoding="utf-8")
+    (work / "w").mkdir()
+    proc = subprocess.run(
+        [sys.executable, str(probe), CONSOLE_PY, METAANNOT_PY,
+         str(work / "w"), ",".join(sorted(WINDOWS_LACKS)),
+         ",".join(ABSENT_SOMEWHERE)],
+        capture_output=True, text=True, timeout=600, cwd=str(work))
+    assert proc.returncode == 0, (
+        "the probe itself died, which is a defect in the simulation and says "
+        "nothing about the console:\n" + proc.stderr[-3000:])
+    report = json.loads(proc.stdout)
+    # A shape that did not take proves nothing, so it is checked before any
+    # test believes it: each name really was gone when the console was
+    # imported.
+    assert set(report["took"]) == WINDOWS_LACKS and all(
+        report["took"].values()), report["took"]
+    return report
+
+
+def test_the_console_imports_where_fcntl_and_unix_sockets_do_not_exist(
+        windows_shaped):
+    """symptom: on Windows every test that asks for the console errored on
+    `import fcntl`, and the one beside this that imports each module the
+    console names failed on the same line. Guarding that import alone would
+    have moved the failure to `class ConsoleServer(...,
+    socketserver.UnixStreamServer)`.
+
+    Proves: with every name in WINDOWS_LACKS taken away, the module body runs
+    to the end. Does not prove it imports on Windows - see the block comment.
+    """
+    assert "import" not in windows_shaped["failed"], (
+        "console.py does not import in an interpreter without the POSIX-only "
+        "names:\n" + windows_shaped["failed"]["import"])
+
+
+def test_the_readers_and_the_page_work_without_the_posix_only_names(
+        windows_shaped):
+    """symptom: a fix that stops at the import leaves `os.O_NONBLOCK` inside
+    open_regular(), so the module imports and every reader raises
+    AttributeError the first time it opens a file."""
+    r = windows_shaped
+    assert "import" not in r["failed"], "it did not import; see the test above"
+    assert "readers" not in r["failed"], r["failed"]["readers"]
+    assert r["state_status"] == "ok", r["state_status"]
+    assert r["rows"] == r["stages"] and r["rows"] > 0
+    assert r["tail_ok"] and r["tail_off"] == r["tail_size"] > 0
+    assert len(r["log_lines"]) == 2 and r["log_lines"][1].endswith("second")
+    assert r["lock_ps"] and "4242" in r["lock_ps"]
+    assert r["page_has_table"] and not r["page_has_traceback"]
+
+
+def test_every_read_open_asks_for_o_binary_wherever_the_platform_has_it(
+        windows_shaped):
+    """symptom, deduced and not observed: a bare os.open() on Windows is a CRT
+    text-mode descriptor, so CRLF is translated and 0x1A ends the file under a
+    log tail that resumes by byte offset. metaannot.py corrected the same
+    omission in its own readers.
+
+    Proves the flag is ASKED FOR on a platform that defines it. Nothing in
+    this suite can reach a Windows CRT, so what the flag does there is not
+    tested.
+    """
+    r = windows_shaped
+    assert "readers" not in r["failed"] and "import" not in r["failed"], \
+        r["failed"]
+    seen = {name for name, _flags in r["opened"]}
+    assert set(r["names"]) <= seen, (r["names"], sorted(seen))
+    without = [(n, f) for n, f in r["opened"] if not f & r["o_binary"]]
+    assert not without, (
+        "these read opens did not ask for O_BINARY: %s" % without)
+
+
+def test_serving_is_refused_by_name_before_anything_is_made_where_it_cannot_work(
+        windows_shaped):
+    """symptom: with the import fixed and no gate, `console.py DIR` on Windows
+    forks the engine for its contract and then dies in socket_path() on
+    `os.getuid` with a traceback - or, handed a uid, makes a runtime directory
+    and only then finds it cannot use it. Refusing after creating is not
+    refusing.
+    """
+    r = windows_shaped
+    assert "import" not in r["failed"], "it did not import; see the test above"
+    assert "serving" not in r["failed"], r["failed"]["serving"]
+    assert r["main"] == "returned 2", (r["main"], r["main_stderr"])
+    assert r["main_stderr"].startswith("console: "), r["main_stderr"]
+    for name in sorted(serving_needs()):
+        assert name in r["main_stderr"], (
+            "the refusal does not name %s:\n%s" % (name, r["main_stderr"]))
+    assert not r["main_forked_the_engine"], \
+        "main() ran describe before refusing a platform it cannot serve on"
+    assert not r["main_made_a_runtime_dir"], \
+        "main() created a runtime directory and then refused to use it"
+    # ...and the same answer from the ways in that do not go through main(),
+    # because "the way in is refused" is not the same as refused.
+    assert r["serve"].startswith("Refuse: "), r["serve"]
+    assert r["serve_left"] == [], \
+        "serve() left %s behind before refusing" % r["serve_left"]
+    assert r["server"].startswith("Refuse: "), r["server"]
