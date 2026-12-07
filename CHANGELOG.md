@@ -61,17 +61,16 @@ change failed in setup, before a test ran.
 
 ### Added
 
-**`source_sha256` in the state file, and its short form on the first line a
-run writes to its log.** `__version__` names a RELEASE and has never named a
-BUILD. The machine
-that produced the 8-plex cohort holds five `metaannot.py` files that all say
-`0.2.0` and are four different builds, and that cohort's own log opens with
-`metaannot 0.2.0 starting` — so "which version made this table" had no answer,
-and the results were not citable. Every run now records the sha256 of the file
-that ran, in `_run.source_sha256` and on the banner
+**`source_sha256` in the state file, and its short form on the first line a run
+writes to its log.** `__version__` names a RELEASE and has never named a BUILD.
+The machine that produced the 8-plex cohort holds five `metaannot.py` files
+that all say `0.2.0` and are four different builds, and that cohort's own log
+opens with `metaannot 0.2.0 starting` — so "which version made this table" had
+no answer, and the results were not citable. Every run now records the sha256
+of the file that ran in `_run.source_sha256`, with its short form on the banner
 (`metaannot 0.7.2 starting (source 07af56d5b6e0)`), and `describe --json` and
-`doctor --json` carry it as `metaannot_source`. Adding a key is not a
-`DESCRIBE_VERSION` or `DOCTOR_VERSION` bump, so neither is bumped.
+`doctor --json` carry the whole digest as `metaannot_source`. Adding a key is
+not a `DESCRIBE_VERSION` or `DOCTOR_VERSION` bump, so neither is bumped.
 
 **RECORDED, AND NEVER COMPARED BY THE ENGINE.** Nothing in the cache, the
 resume decision or any stage signature reads it. The console does compare it,
@@ -253,14 +252,16 @@ recorded above, and the table as it shipped is kept in
 `tests/test_scheduler.py` beside the corrected one, so that the figures it
 produced are still a derivation and not a memory.
 
-#### Two documents that described a run they had
+#### Two entries on documents that described a run they had
 
 **README, TUTORIAL and CLAUDE.md denied stages that had run.** All three listed
 `unipept` and `taxonomy` among the stages that had still never run on real
 data. The 8-plex Pittsburgh run ran both, in 195.1 s and 26.5 s, leaving 16 MB
 of `taxonomy_comparison.tsv` on disk; README and TUTORIAL also still described
 that run as in progress, and CLAUDE.md credited only its 3-plex subset as
-complete, when it had finished in 84.2 h. Seventeen of the twenty-one stages
+complete, when it had finished in 84.2 h. v0.7.2's section of this file calls
+TUTORIAL the outlier for having said the second dataset went end to end; it
+had, and that section is left as it shipped. Seventeen of the twenty-one stages
 have now run on real data, not fifteen. That run's DIAMOND columns are the one
 part of it that does not carry forward: it used the old global
 `diamond_min_pident: 30`, and re-deriving it under the current floors
