@@ -1,6 +1,58 @@
 # Changelog
 
-## Unreleased
+## v0.7.3 — 2026-12-07
+
+A release about what the tool says of itself: which build made a directory,
+which stage was the longest on a run, and where the console can be imported.
+No stage computes anything differently, and upgrading recomputes nothing.
+
+**A run now records the bytes that made it, and the console compares them.**
+`__version__` names a release and has never named a build; one machine held
+five `metaannot.py` files that all said `0.2.0` and were four different
+builds, and a finished cohort could not say which of them produced it. Every
+run now records the sha256 of the file that ran, in `_run.source_sha256` and
+on the first line of its log. The console sets that digest against the one
+the engine it asked reports, where it used to compare version strings — a
+check that stayed silent in exactly the case it was written for. What the
+page may conclude from a digest was cut down to what a digest can show: that
+the files differ, and not which is newer.
+
+**One measurement had been filed under the wrong stage, and v0.7.2 published
+a figure computed from it as a correction.** The 455,571-protein table carried
+SignalP's duration in InterProScan's cell. On that run InterProScan is not the
+longest stage: it is third, behind SignalP and TMbed, and the longest of them
+ran 1.02× as long as the shortest. Every live sentence that had been computed
+from the old cells — in README, TUTORIAL, CLAUDE.md and the comments — has
+been re-derived, and each is now recomputed from the tables by a test that
+reads the prose. Nothing about the dispatch order moves: InterProScan is the
+longest stage on the reference run, which is the row the order rests on.
+
+**The console can be imported where it cannot serve, and says so there.** It
+did not import on Windows at all. It is written to now, and to refuse to
+serve, by name and before it creates anything, wherever the interpreter lacks
+what a UNIX socket under a lock needs. Nobody has run it on Windows: that is
+argued from CPython's documentation and source and from a simulation on
+POSIX, and every place that says it imports there says that too.
+
+These changes were read, before they shipped, by reviewers who had not
+written them. They found one defect in the new code — a value nested deeply
+enough, where the run record should hold a string, answered 500 on CPython
+3.15 — along with text that still stood beside the corrected figures
+describing the old ones, and tests that accepted documents they should have
+refused. All of it is fixed here and recorded under Fixed, with one thing
+named as not fixed: the same nesting in `host` or `started` still raises
+further down the page, as it did before.
+
+`SIGNATURE_VERSION`, `DESCRIBE_VERSION` and `DOCTOR_VERSION` do not move, and
+that was checked rather than assumed: no stage's `keys`, `deps` or cost
+changed since v0.7.2, `describe --json` only gained `metaannot_source`, and
+every one of `doctor`'s closed vocabularies holds the values it held then.
+`CONSOLE_VERSION` goes to `0.1.3`, because what the page says changed.
+
+Python 3.9 is still the floor and is still tested, on a pinned image: CI's 3.9
+job runs on `ubuntu-24.04`, because `ubuntu-latest` became Ubuntu 26.04 and
+`actions/setup-python` has no 3.9 build for it. The first run after that
+change failed in setup, before a test ran.
 
 ### Added
 
