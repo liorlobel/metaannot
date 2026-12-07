@@ -78,14 +78,16 @@ pip install pytest && pytest -q          # a few minutes
 pytest -q -m slow                        # the rest: resume, parallel vs serial
 ```
 
-A healthy default run on this tree is **1775 passed, 1 skipped, 6 xfailed, 38
-deselected**, in seven to eight minutes depending on the machine. Those numbers
+A healthy default run on this tree is **1843 passed, 1 skipped, 6 xfailed, 38
+deselected**, in eight to thirteen minutes depending on the machine, the
+Python and whether R is there to run: the short end was timed where the R
+tests skip. Those numbers
 are the only yardstick you have for deciding whether your checkout is the one
 this document describes, so they are counted rather than estimated. The 38
 deselected are the `slow` marker, and they are the second command above.
 `pytest -q -m R` selects the 72 R tests, which the default run **already
 includes**: they skip rather than fail when `Rscript` or one of its packages is
-absent, so on a machine with no R the same run reports 1703 passed and 73
+absent, so on a machine with no R the same run reports 1771 passed and 73
 skipped. The single skip here is a Windows-only test pinning a refusal that
 cannot happen on POSIX.
 

@@ -1126,9 +1126,9 @@ to five times slower.
 So: **scale by observed contention, not by protein count.** This guide used to
 finish that thought by saying the overshoot against a linear estimate ran
 1.2× (ncbifam) to 2.5× (kofam), so doubling a linear estimate past about
-100k proteins was fair and if anything pessimistic. **The three long stages
-have since finished, and that rule under-budgets the two worst of them by a
-factor of nearly three.** Against a
+100k proteins was a fair planning rule and an optimistic one for the worst
+stage. **The three long stages have since finished, and that rule
+under-budgets the two worst of them by a factor of nearly three.** Against a
 linear 11.9×:
 
 | stage | actual | overshoot vs linear |
@@ -1313,8 +1313,8 @@ A second dataset has since finished: a FragPipe **TMT** run over 8 plexes, 88
 channels, 75 biological samples and 455,571 proteins, in **84.2 h**. A 3-plex
 subset of it had already completed end to end including the report, so
 `quant_format: fragpipe_tmt` was not a paper path before that and is not one
-now. This page, README and CLAUDE.md all went on calling that run unfinished
-after it had finished.
+now. This page and README went on calling that run unfinished after it had
+finished, and CLAUDE.md went on crediting only the subset.
 
 **What still has not run on real data:** `smorf`, `context`, `hhblits` and
 `jackhmmer`, all off by default. So the remote-profile searches remain
