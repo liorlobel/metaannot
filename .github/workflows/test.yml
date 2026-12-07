@@ -11,7 +11,15 @@ jobs:
   # tests in it skip cleanly here, because this image has no R.
   python:
     name: python ${{ matrix.python-version }}
-    runs-on: ubuntu-latest
+    # 3.9 runs on ubuntu-24.04 and the rest on ubuntu-latest. When
+    # ubuntu-latest became Ubuntu 26.04, setup-python had no 3.9 build for it
+    # ("The version '3.9' with architecture 'x64' was not found for Ubuntu
+    # 26.04") and the job that tests the floor failed before a test ran. 3.9
+    # is the floor metaannot is written to, so the job is kept and pinned to
+    # the last image that has that interpreter, rather than dropped. When
+    # 24.04 is retired the choice comes back: build 3.9 another way, or raise
+    # the floor - which is a decision about the tool, not about this file.
+    runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
