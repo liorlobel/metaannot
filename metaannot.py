@@ -5627,8 +5627,8 @@ def sanitise_faa(src, dst):
     """Copy a protein FASTA, replacing residues InterProScan refuses.
 
     A single '*' (Prodigal/Macrel keep the terminal stop) aborts InterProScan
-    with a Java exception hours into the longest stage of the run, so the
-    query gets cleaned instead of being passed through verbatim.
+    with a Java exception hours into one of the longest stages of a run, so
+    the query gets cleaned instead of being passed through verbatim.
     Returns (records, records_changed).
     """
     n = n_fixed = 0
@@ -5654,7 +5654,7 @@ _IPS_DONE_EXT = ".raw"
 _IPS_ETA_STABLE_TICKS = 3
 # Directory entries a single census will walk before it gives up and reports
 # nothing. A truncated count is a wrong count, and this runs every minute for
-# the length of the longest stage in the pipeline.
+# the length of a stage that runs for days.
 _IPS_SCAN_CAP = 200_000
 
 
@@ -5788,7 +5788,7 @@ def stage_interpro(cfg, p):
             env["JAVA_OPTS"] = (env.get("JAVA_OPTS", "") + " " + heap).strip()
             log(f"JVM heap {heap} from a {ram} GB budget")
         # The probe reads the -T tree this run just made. It is the only
-        # thing in the pipeline that can say how far the longest stage has
+        # thing in the pipeline that can say how far this stage has
         # got, because nothing InterProScan puts on stderr can.
         probe = _InterProProgress(tmp, _PROGRESS_INTERVAL)
         run_cmd(cmd + tool_args(cfg, "interproscan"), env=env, progress=probe)
@@ -12433,17 +12433,18 @@ STAGE_NAMES = [s["name"] for s in STAGES]
 # interproscan took 2.8 h, signalp 56 min, tmbed 52 min, kofam 29 min, pfam
 # 27 min, ncbifam 24 min, dbcan 41 s, cluster 14 s; on 455,571 proteins
 # kofam took 14.3 h, pfam 7.2 h, ncbifam 5.6 h, dbcan 10 min, diamond 5 min,
-# cluster 109 s, and interproscan was still running after two days.
+# cluster 109 s, and signalp, tmbed and interproscan each ran for more than
+# two days.
 #
 # THE RANK IS WHAT THE MACHINE IS DIVIDED BY, and that is all it is now. This
 # comment used to end "three ranks is all the resolution the scheduler can
 # use", and that sentence was the defect it was describing:
 # eleven stages below declare cost 3, the durations measured inside that one
 # rank run from seconds (an emapper reuse) to more than two days
-# (interproscan on 455,571 proteins), and a stable sort over a
-# three-level ordinal therefore left the whole hours class in TABLE ORDER --
-# with interproscan, the longest stage in the pipeline by an order of
-# magnitude and the stage the ordering was written for, seventh of them.
+# (signalp, tmbed and interproscan on 455,571 proteins), and a stable sort
+# over a three-level ordinal therefore left the whole hours class in TABLE
+# ORDER -- with interproscan, the longest stage on the reference run and the
+# stage the ordering was written for, seventh of them.
 #
 # So the resolution the dispatch ORDER can use is per stage, and it is
 # STAGE_ORDER_S below. The resolution the CPU DIVISION can use really is
@@ -12490,8 +12491,10 @@ STAGE_COSTS = {st["name"]: st["cost"] for st in STAGES}
 #     sequenced by the dependency graph in any case: integrate waits on every
 #     stage that feeds it, and join is the terminal one.
 #   * jackhmmer, hhblits, unipept, context, smorf and taxonomy were NOT
-#     ENABLED on that run, so no figure for them exists anywhere in this
-#     repository. They carry a round number that places them below every
+#     ENABLED on that run, so the reference run has no figure for them.
+#     (unipept and taxonomy have since been timed on the 455,571-protein run,
+#     and MEASURED_455K in tests/test_scheduler.py carries both; nothing has
+#     timed the rest.) They carry a round number that places them below every
 #     measured stage of their own rank, on two arguments: jackhmmer and
 #     hhblits query the DARK SET -- a few percent of a proteome -- rather than
 #     all of it, and unipept is a rate-limited service call over the quant
@@ -12517,14 +12520,20 @@ STAGE_COSTS = {st["name"]: st["cost"] for st in STAGES}
 # should "fix" them into a per-rank constant or fit a factor per machine: list
 # scheduling reads only the ORDER of its priority list, so any monotone
 # rescaling of every number here produces a byte-identical schedule. A box
-# four times faster, or a dataset an order of magnitude larger, schedules the
-# same -- which is checkable, and is checked, against the 455,571-protein run:
-# 11.9x the proteins, 8x-66x per stage, and the same order for every stage
-# both runs timed. What WOULD reorder this table is an accelerator that moves
-# some stages and not others, because that is not a rescaling; a card that
-# runs tmbed and esmfold much faster than the reference box moves exactly
-# those two rows. That is the real machine-specific risk, and it is narrower
-# than "durations differ between machines", which is true and never read.
+# four times faster schedules the same. A DATASET AN ORDER OF MAGNITUDE
+# LARGER IS NOT A RESCALING, and this comment used to say it was -- "the same
+# order for every stage both runs timed", which nothing checked and which the
+# 455,571-protein run's own state file contradicts: signalp and tmbed each
+# outlast interpro there, cluster and diamond swap, and esmfold folded a
+# shorter work-list. What IS checked is narrower and is all the table needs:
+# dispatched in THIS order, that run's own durations replay no longer than
+# they do in that run's own order, at every worker count tried. See
+# test_the_reference_order_costs_nothing_on_the_run_that_does_not_keep_it.
+# What else WOULD reorder this table is an accelerator that moves some stages
+# and not others, because that is not a rescaling; a card that runs tmbed and
+# esmfold much faster than the reference box moves exactly those two rows.
+# That is the real machine-specific risk, and it is narrower than "durations
+# differ between machines", which is true and never read.
 #
 # WHY THIS IS A TABLE IN THE SOURCE AND NOT THE `seconds` IN
 # .metaannot_state.json, which is the obvious alternative and was tried on
@@ -12555,9 +12564,11 @@ STAGE_COSTS = {st["name"]: st["cost"] for st in STAGES}
 # per-stage fallback is strictly more information than the per-rank median or
 # the "unknown means longest" sentinel a bare state-file key has to invent.
 #
-# THE ONE ROW THAT CARRIES THE RESULT is interpro's. An order that knows only
-# "interpro is the longest hours-class stage" already puts the schedule on
-# this graph's critical path; getting any other row wrong inside its rank
+# THE ONE ROW THAT CARRIES THE RESULT is interpro's. It is the longest stage
+# on the reference run, table order put it seventh of its rank, and every
+# replay in test_the_measured_durations_replay_to_a_shorter_run has it start
+# at t=0 under this key -- on the 455,571-protein durations too, where it is
+# not the longest stage but third; getting any other row wrong inside its rank
 # costs at most the shorter stage's own length, because the rank still leads
 # and no measurement can move a stage out of its class.
 #
@@ -12591,8 +12602,8 @@ def stage_priority(name):
     WHERE IT CAME FROM. Every stage with no dependencies is ready in the first
     round, and stage_workers is 4, so before v0.4.0 the first four IN TABLE
     ORDER started and the rest waited. That put cluster (109 s) and dbcan
-    (10 min) on the box while interproscan — the longest stage in the pipeline
-    by an order of magnitude — sat in the queue behind them.
+    (10 min) on the box while interproscan — the longest stage on the
+    reference run — sat in the queue behind them.
     Longest-processing-time-first is the standard greedy answer to that, and
     here it costs one sort of a list that is never longer than 21.
 
@@ -12607,11 +12618,12 @@ def stage_priority(name):
     v0.4.0 shipped the rank alone: every stage with no dependencies is ready
     in the first round, eleven stages declare cost 3, Python's sort is stable,
     and so the hours class was dispatched in TABLE ORDER with interproscan
-    seventh of it -- the longest stage in the pipeline, the one the ordering
-    was written for, waiting for a worker while shorter members of its own
-    rank held them. The mechanism was tested and the discrimination never was;
-    a test named for the tie pinned the table order as if it were a neutral
-    tiebreak, and it is not a neutral one, it is a specifically bad one.
+    seventh of it -- the longest stage on the reference run, the one the
+    ordering was written for, waiting for a worker behind members of its own
+    rank that the same run timed as shorter. The mechanism was tested and the
+    discrimination never was; a test named for the tie pinned the table order
+    as if it were a neutral tiebreak, and it is not a neutral one, it is a
+    specifically bad one.
 
     Cost is a RATIO and these seconds are only an ORDER. That is why they are
     two elements of one key rather than one number, why share() weights by
@@ -12642,7 +12654,7 @@ def weighted_share(free, weights):
 
     That is not hypothetical. On the 455,571-protein run InterProScan was
     launched with `-cpu 7` while signalp and tmbed held the other 15, and when
-    those two finished at 57 h it spent its remaining hours on 7 of 22 cores
+    those two finished it spent its remaining hours on 7 of 22 cores
     with 14 idle, because there is no way to tell a running JVM to take more.
 
     Equal weights give exactly the old even split, so the common case -- a

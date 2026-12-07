@@ -1380,12 +1380,14 @@ on real runs — and it is also the ratio the machine is divided by, which is
 why it stays coarse. The second is what that stage took on the release's
 reference run, and it exists to break the ties in the first: eleven stages
 are hours-class, so the rank on its own left all of them in table order, and
-`interpro` — the longest stage in the pipeline on both measured runs, and the
-stage the ordering was written for — was dispatched seventh of them. Not by an
-order of magnitude, which an earlier version of this sentence claimed: it is
-1.8× the next longest on the 38,204-protein run and 1.02× on the
-455,571-protein one, where signalp and tmbed run nearly as long. The point is
-the tie, not a gap.
+`interpro` — the longest stage on that reference run, and the stage the
+ordering was written for — was dispatched seventh of them. Longest THERE, and
+two earlier versions of this sentence each claimed more than that. It is not
+the longest by an order of magnitude: it is 1.8× the next longest on the
+38,204-protein run. And it is not the longest on both measured runs: on the
+455,571-protein run it is third, behind `signalp` and `tmbed`, and the longest
+of those three ran 1.02× as long as the shortest. The point is the tie, not a
+gap.
 Dispatching in pure table order instead, as it did before v0.4.0, gave the
 first wave to `dbcan` (10 min) and `diamond` (5 min) while `signalp` and
 `tmbed` (about an hour each) queued.
@@ -1394,10 +1396,14 @@ Both numbers are published per stage in `describe --json`, as `cost` and
 `order_s`, so the dispatch order is reproducible from the release alone —
 without reading anybody's results directory, and identically on a first run, a
 fresh clone and a `--force`. Only their ORDER is used: list scheduling never
-reads the magnitudes, so the same table orders a faster machine and a dataset
-an order of magnitude larger the same way, which is what makes one run's
-measurements a fair table for every run. The run's log names the order it
-took, once, before the first dispatch.
+reads the magnitudes, so a machine that is uniformly faster or slower is
+ordered exactly as the reference box was. A larger dataset is NOT a uniform
+rescaling, and this paragraph used to say it was: on the 455,571-protein run
+`signalp` and `tmbed` each outlasted `interpro`. What makes the reference
+order usable there is narrower, and it is replayed rather than argued: taken
+in the reference order, that run's own durations finish no later than they do
+taken in that run's own order, at every worker count the replay tries. The
+run's log names the order it took, once, before the first dispatch.
 
 The order is a starting order and not a schedule — nothing in it decides when a
 stage finishes — but the sentence that used to stand here, "it makes nothing
@@ -1409,7 +1415,7 @@ measurements, hours on the 455,571-protein one — and at the default
 graph's critical path — the shortest that any ordering of the same work can
 make it. THE SLOT COUNT IS PART OF THAT CLAIM AND NOT A DETAIL: at
 `stage_workers: 3`, which is what the 455,571-protein run used, the same
-reordering saves 13.7 h and is still 13.4 h above the critical path, because
+reordering saves 12.8 h and is still 13.1 h above the critical path, because
 there the run is bounded by the work rather than by the graph. What is left
 after that is `stage_workers` and InterProScan itself. See [Sizing your
 run](TUTORIAL.md#sizing-your-run) for both.
@@ -3358,7 +3364,7 @@ stage reports separately for exactly this reason: its summary line is
 earlier pass left rather than folding it again.
 
 **They do not scale linearly.** On a 455,571-protein run — 11.9× the size —
-the stages came in at **14–66×**, not 12×: tmbed 65×, signalp 61×, kofam 29×,
+the stages came in at **14–65×**, not 12×: tmbed 65×, signalp 62×, kofam 29×,
 diamond 29×, emapper 25×, interpro 20×, pfam 16×, dbcan 15×, ncbifam 14×. The
 figures are `MEASURED_38K` and `MEASURED_455K` in `tests/test_scheduler.py`,
 where the dispatch-order replay takes its durations from, so they can be

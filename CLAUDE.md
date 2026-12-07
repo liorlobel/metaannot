@@ -314,8 +314,9 @@ it names; do not force the file through another format.
   run whose table is in README's Scale section, and it exists only to break
   the ties in the rank: eleven stages are hours-class, they tied on the
   ordinal, and a stable sort therefore dispatched InterProScan — the longest
-  stage in the pipeline — seventh of its own rank until the tie-break was
-  added. Three things not to "fix". Do not normalise, average or fit those
+  stage on that run, though not on the 455,571-protein one, where SignalP and
+  TMbed each ran a little longer — seventh of its own rank until the tie-break
+  was added. Three things not to "fix". Do not normalise, average or fit those
   seconds, and do not replace them with a constant per rank: list scheduling
   reads only their order, so any monotone rescaling schedules identically and
   a constant is the ordinal again. Do not hand the dispatch key to `share()`

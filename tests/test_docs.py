@@ -1494,6 +1494,548 @@ def test_the_changelog_ordering_figures_are_a_replay_not_a_recollection(ma):
         f"{optimal} of them do"
 
 
+# ----------------------------------------------------------------------
+# the two measured tables, and every sentence that divides or orders them
+# ----------------------------------------------------------------------
+# symptom: MEASURED_455K was corrected from that run's own state file, and
+# the sentences that had been computed from the cells it corrected did not all
+# move. The README went on calling interpro the longest stage on both runs,
+# with a multiple that was SignalP's duration over a placeholder; a ratio one
+# line of the Scale section still gave was the placeholder's; a saving in
+# hours was the old replay's; and the TUTORIAL gave tmbed one multiple where
+# the README gave it another. Nothing failed, because nothing read the prose
+# back against the tables.
+#
+# These do. Every one of them PARSES a sentence or a table and recomputes what
+# it found from MEASURED_38K and MEASURED_455K - one copy of each, imported
+# from the scheduler tests - so a later correction to either table fails here
+# and names the sentence, which is the only way such a correction reaches a
+# document.
+#
+# WHAT THEY HOLD THE PROSE TO IS THE TABLES, and that is narrower than "the
+# truth". The 38,204-protein cells are the README's two-decimal hours times
+# 3600, so every ratio inherits about half a percent from them, and tmbed's
+# sits within that of a rounding boundary. The convention pinned is "divide the
+# tables' seconds, then round" - prose rounds, the state file does not - and
+# not a claim that the multiple is known to the integer.
+_PROTEINS = {"38,204": 38204, "455,571": 455571}
+_ORDINAL_OF = ("first", "second", "third", "fourth", "fifth")
+
+
+def _measured():
+    """(38k table, 455k table, stages timed by both) from the scheduler tests.
+
+    Imported rather than retyped, for the reason the replay test above gives.
+    "Timed by both" leaves out what the smaller run only placed or bounded,
+    which is the population every between-run ratio in the documents is over.
+    """
+    from test_scheduler import (MEASURED_38K, MEASURED_455K,
+                                PLACED_OR_BOUNDED_ON_38K)
+    both = [n for n in MEASURED_38K if n not in PLACED_OR_BOUNDED_ON_38K]
+    return MEASURED_38K, MEASURED_455K, both
+
+
+def _longest_first(durations, names):
+    return sorted(names, key=lambda n: -durations[n])
+
+
+def _as_printed(value, token):
+    """`value` rounded to the number of decimals `token` was printed with."""
+    return round(value, len(token.partition(".")[2]))
+
+
+def test_the_sentences_that_rank_interpro_name_the_run_and_the_rank_it_has(ma):
+    """Where interpro comes on each run, read out of the prose and recomputed.
+
+    The dispatch tie-break exists because interpro is the longest stage on the
+    reference run and table order put it seventh of its rank. That is a fact
+    about ONE run, and the documents had turned it into a fact about the
+    pipeline. On the larger run it is not the longest, and the sentences that
+    say where it does come there are parsed here: the ordinal, the stages
+    named ahead of it, and the multiple, each against the table.
+    """
+    m38, m455, both = _measured()
+    order38, order455 = _longest_first(m38, both), _longest_first(m455, both)
+    rank = order455.index("interpro")
+    assert order38[0] == "interpro" and rank > 0, (
+        "the two runs now agree on the longest stage; the sentences below, and "
+        "the ban in the test after this one, are about a disagreement")
+    readme, tut, claude = (_norm(_text(p)) for p in (README, TUTORIAL, CLAUDE))
+
+    m = re.search(r"`(\w+)` — the longest stage on that reference run, and the "
+                  r"stage the ordering was written for", readme)
+    assert m and m.group(1) == order38[0], \
+        "README's Parallelism section no longer says which run interpro is " \
+        "the longest stage of"
+    m = re.search(r"it is ([\d.]+)× the next longest on the 38,204-protein run",
+                  readme)
+    assert m, "README no longer says what interpro leads the reference run by"
+    assert float(m.group(1)) == _as_printed(
+        m38[order38[0]] / m38[order38[1]], m.group(1)), m.group(0)
+
+    m = re.search(r"on the 455,571-protein run it is (\w+), behind `(\w+)` and "
+                  r"`(\w+)`, and the longest of those three ran ([\d.]+)× as "
+                  r"long as the shortest", readme)
+    assert m, "README no longer says where interpro comes on the larger run"
+    assert m.group(1) == _ORDINAL_OF[rank], (m.group(1), order455[:rank + 1])
+    assert [m.group(2), m.group(3)] == order455[:rank], order455[:rank + 1]
+    assert float(m.group(4)) == _as_printed(
+        m455[order455[0]] / m455["interpro"], m.group(4)), m.group(0)
+
+    # the heartbeat section says the same thing with the hours beside it
+    m = re.search(r"It ran ([\d.]+) h on the 455,571-protein run, which puts it "
+                  r"(\w+) in a near-tie with SignalP \(([\d.]+) h\) and TMbed "
+                  r"\(([\d.]+) h\) rather than first", readme)
+    assert m, "README's InterProScan-progress section no longer ranks it"
+    assert m.group(2) == _ORDINAL_OF[rank]
+    for said, name in zip(m.group(1, 3, 4), ("interpro", "signalp", "tmbed")):
+        assert float(said) == round(m455[name] / 3600, 1), (name, said)
+    # "near-tie" is a word, so give it a number here: within a twentieth
+    assert m455[order455[0]] < 1.05 * m455["interpro"]
+
+    # CLAUDE.md and the TUTORIAL make the claim in words, with no number to
+    # recompute, so what is checked is that the words are still the qualified
+    # ones and that the tables still make them true.
+    ahead = sorted(order455[:rank])
+    assert ahead == ["signalp", "tmbed"], ahead
+    assert ("the longest stage on that run, though not on the 455,571-protein "
+            "one, where SignalP and TMbed each ran a little longer") in claude
+    assert ("put it in a near-tie with SignalP and TMbed for the longest stage "
+            "of that run — both ran a little longer — and on the 38,204-protein "
+            "run it is the longest outright") in tut
+
+    # "With `topology` off it is the longest stage on both measured runs":
+    # the stages that flag turns off, read from STAGES, and the claim itself.
+    assert "With `topology` off it is the longest stage on both measured " \
+           "runs" in tut
+    topology = {st["name"] for st in ma.STAGES if st["enabled"] == "topology"}
+    assert topology == set(ahead), topology
+    for durations in (m38, m455):
+        rest = [n for n in both if n not in topology]
+        assert _longest_first(durations, rest)[0] == "interpro"
+
+    # The example plan says it more strongly - "by far" - and may: its
+    # configs select neither topology nor structure, and it names the run and
+    # the figure. Held to that selection, on both tables, with "by far" given
+    # the only number it is offered here: three times the next stage.
+    from test_scheduler import COHORT_SELECTION
+    for durations in (m38, m455):
+        first, second = _longest_first(durations, COHORT_SELECTION)[:2]
+        assert first == "interpro"
+        assert durations[first] > 3 * durations[second], (first, second)
+    quoted = []
+    for d, _ds, fs in os.walk(EXAMPLE):
+        for f in sorted(fs):
+            quoted += re.findall(
+                r"by far the longest stage: ([\d.]+) h for 38k proteins|"
+                r"is the long pole: ([\d.]+) hours for 38,204 proteins",
+                _text(os.path.join(d, f)))
+    assert len(quoted) == _example_configs() + 1, quoted
+    for a, b in quoted:
+        assert float(a or b) == round(m38["interpro"] / 3600, 1), (a or b)
+
+
+def test_no_live_sentence_calls_interpro_the_longest_stage_of_every_run(ma):
+    """The unqualified spellings, banned for as long as the tables disagree.
+
+    The other half of the test above, and deliberately a blunt one. The
+    claim went on being made in so many words after the table that made it
+    false had been corrected, because a sentence with no number in it is
+    invisible to every recompute in this file. So the spellings that were
+    actually used are refused outright, in every document and in every
+    comment and docstring - joined across a comment's line break, which is
+    where some of them were sitting.
+
+    It is a list of spellings and not a reading of the language: it cannot
+    see a claim worded some other way. The CHANGELOG is not scanned, because
+    a changelog has to be able to quote what a document used to say.
+    """
+    m38, m455, both = _measured()
+    assert _longest_first(m38, both)[0] != _longest_first(m455, both)[0], (
+        "the two runs now agree on the longest stage, so the phrase this test "
+        "bans has become true: retire the ban and the qualified sentences "
+        "together")
+    banned = ("longest stage in the pipeline", "longest stage of the run",
+              "longest stage by a")
+    where = [(os.path.relpath(p, ROOT), _text(p))
+             for p in (README, TUTORIAL, CLAUDE)]
+    for sub in ("docs", os.path.join("examples", "server-run-plan")):
+        for d, _ds, fs in os.walk(os.path.join(ROOT, sub)):
+            where += [(os.path.relpath(os.path.join(d, f), ROOT),
+                       _text(os.path.join(d, f)))
+                      for f in sorted(fs)
+                      if f.endswith((".md", ".yaml", ".yml", ".sh"))]
+    where += [("metaannot.py comments and docstrings", _py_prose(METAANNOT_PY)),
+              ("console.py comments and docstrings", _py_prose(CONSOLE_PY)),
+              ("tests/ comments and docstrings", _tests_prose())]
+    assert len(where) > 12, "the walk found no documents to read"
+    found = []
+    for name, text in where:
+        flat = _norm(text)
+        for phrase in banned:
+            # words joined by whitespace OR by a comment's own line break
+            rx = re.compile(r"[\s#]+".join(map(re.escape, phrase.split())),
+                            re.I)
+            found += [f"{name}: ...{flat[max(0, m.start() - 70):m.end() + 40]}..."
+                      for m in rx.finditer(flat)]
+    assert not found, (
+        "these call a stage the longest of every run, and on the "
+        "455,571-protein run interpro is not:\n" + "\n".join(found))
+
+
+# The TUTORIAL rows whose printed multiple is NOT the two tables divided, each
+# with the reason. An entry here is a figure this suite does not derive, said
+# out loud; the test below fails on an entry the row no longer needs.
+_RATIO_NOT_FROM_THE_TABLES = {
+    "diamond": "the TUTORIAL prints the reference run's 9.7 s and divides by "
+               "it; MEASURED_38K holds the whole second, and the README, which "
+               "divides the tables, says 29",
+    "cluster": "7.6 is in the TUTORIAL twice and the README once, and 109 s "
+               "over the 14 s this tree holds is 7.8. Nothing here can say "
+               "which is right; the reference run's state file can",
+}
+
+
+def _tutorial_duration_table():
+    """{stage: (38k cell, 455k cell, ratio cell)} from the resource guide."""
+    block = re.search(r"^\| stage \| 38,204 proteins \| 455,571 proteins \| "
+                      r"ratio \|\n\|[-|]+\|\n((?:\|.*\|\n)+)", _text(TUTORIAL),
+                      re.M)
+    assert block, "the resource guide's two-run table is no longer there"
+    rows = {}
+    for line in block.group(1).splitlines():
+        cells = [c.strip().replace("**", "") for c in line.strip("|").split("|")]
+        rows[re.match(r"`(\w+)`", cells[0]).group(1)] = tuple(cells[1:])
+    return rows
+
+
+def _seconds(cell):
+    """A duration cell in seconds and the tolerance its precision implies."""
+    m = re.match(r"([\d.,]+) (s|h)\b", cell)
+    if not m:
+        return None, None
+    value = float(m.group(1).replace(",", ""))
+    if m.group(2) == "h":
+        decimals = len(m.group(1).partition(".")[2])
+        return value * 3600, 0.5 * 3600 / 10 ** decimals
+    return value, 0.5
+
+
+def test_the_scaling_multiples_are_the_two_measured_tables_divided(ma):
+    """Every between-run multiple in README and TUTORIAL, recomputed.
+
+    The README says of its own list that the figures "can be re-derived
+    rather than taken on trust". This is the re-derivation, and until it was
+    written that sentence was a promise: signalp's multiple there was computed
+    from a cell holding another stage's duration and the top of the range from
+    a placeholder, for one release, beside the sentence that said so.
+
+    Held to the tables: README's list and its range, the TUTORIAL's two-run
+    table cell by cell, and the TUTORIAL's overshoot table.
+    The rows the tables cannot reproduce are named in
+    _RATIO_NOT_FROM_THE_TABLES rather than left to pass by tolerance.
+    """
+    m38, m455, both = _measured()
+    linear = _PROTEINS["455,571"] / _PROTEINS["38,204"]
+    ratio = {n: m455[n] / m38[n] for n in both}
+    readme, tut = _norm(_text(README)), _norm(_text(TUTORIAL))
+
+    # ---- README: the list, its range, and which stages are on it
+    m = re.search(r"On a 455,571-protein run — ([\d.]+)× the size — the stages "
+                  r"came in at \*\*(\d+)–(\d+)×\*\*, not (\d+)×: (.+?)\. The "
+                  r"figures are `MEASURED_38K` and `MEASURED_455K`", readme)
+    assert m, "README's Scale section no longer lists the per-stage multiples"
+    assert float(m.group(1)) == round(linear, 1)
+    assert int(m.group(4)) == round(linear)
+    listed = re.findall(r"(\w+) (\d+)×", m.group(5))
+    for name, said in listed:
+        assert int(said) == round(ratio[name]), (
+            f"README says {name} took {said}× as long on the larger run; the "
+            f"tables give {ratio[name]:.2f}×")
+    names = [n for n, _ in listed]
+    assert names == sorted(names, key=lambda n: -ratio[n]), names
+    assert set(names) == {n for n in both if ratio[n] > linear}, (
+        "README's list is every stage both runs timed that grew faster than "
+        "the protein count, and it has stopped being that")
+    assert (int(m.group(2)), int(m.group(3))) == (
+        min(int(s) for _, s in listed), max(int(s) for _, s in listed))
+
+    m = re.search(r"at (\d+)× for ([\d.]+)× the proteins, (\w+) is ([\d.]+)× "
+                  r"its linear estimate", readme)
+    assert m, "README no longer prices the worst stage against linear"
+    assert int(m.group(1)) == round(ratio[m.group(3)])
+    assert float(m.group(2)) == round(linear, 1)
+    assert float(m.group(4)) == round(ratio[m.group(3)] / linear, 1)
+    assert m.group(3) == max(ratio, key=ratio.get), "that is the worst stage"
+
+    # ---- TUTORIAL: the two-run table, cell by cell
+    rows = _tutorial_duration_table()
+    checked, printed = 0, {}
+    for name, (small, large, said) in rows.items():
+        for cell, table, timed in ((small, m38, name in both),
+                                   (large, m455, True)):
+            secs, slack = _seconds(cell)
+            if secs is None or "models" in cell or not timed:
+                continue                  # "—", or ESMFold's per-model cell
+            assert abs(table[name] - secs) <= slack, (
+                f"TUTORIAL prints {cell} for {name}; the table holds "
+                f"{table[name]} s")
+            checked += 1
+        if not said.endswith("×"):
+            continue
+        printed[name] = float(said[:-1])
+        derived = _as_printed(ratio[name], said[:-1])
+        if name in _RATIO_NOT_FROM_THE_TABLES:
+            assert printed[name] != derived, (
+                f"{name} is exempted from the ratio check and no longer "
+                "needs to be: remove it from _RATIO_NOT_FROM_THE_TABLES")
+            continue
+        assert printed[name] == derived, (
+            f"TUTORIAL says {name} took {said} as long; the tables give "
+            f"{ratio[name]:.2f}×")
+    assert checked >= 20 and len(printed) >= 11, (checked, sorted(printed))
+    assert set(_RATIO_NOT_FROM_THE_TABLES) <= set(printed)
+
+    # ...and the range sentence under it, which is a claim about that column
+    m = re.search(r"Every ratio in that table except MMseqs2's and Foldseek's "
+                  r"is larger than that — \*\*(\d+)–(\d+)×\*\*", tut)
+    assert m, "TUTORIAL no longer says what range the multiples span"
+    rest = {n: r for n, r in printed.items()
+            if n not in ("cluster", "foldseek")}
+    assert (int(m.group(1)), int(m.group(2))) == (min(rest.values()),
+                                                  max(rest.values()))
+    assert min(rest.values()) > linear > max(printed["cluster"],
+                                             printed["foldseek"])
+
+    # ---- TUTORIAL: the overshoot table the planning rule is read off
+    over = re.findall(r"^\| \*{0,2}`(\w+)`\*{0,2} \| \*{0,2}(\d+)×\*{0,2} \| "
+                      r"\*{0,2}([\d.]+)×\*{0,2} \|$", _text(TUTORIAL), re.M)
+    assert len(over) >= 5, over
+    for name, actual, overshoot in over:
+        assert int(actual) == round(ratio[name]), (name, actual, ratio[name])
+        assert float(overshoot) == round(ratio[name] / linear, 1), (
+            f"TUTORIAL says {name} overshot a linear estimate {overshoot}×; "
+            f"the tables give {ratio[name] / linear:.2f}×")
+
+
+def test_the_three_long_stages_are_quoted_at_the_hours_the_table_holds():
+    """SignalP, TMbed and InterProScan on the larger run, wherever quoted.
+
+    The defect this is named for was a duration under the wrong stage's name:
+    SignalP's hours filed as InterProScan's, in a test table and in a README
+    sentence, with the stage that really took that long left unrecorded. So
+    two things are checked and they are different. Every hour figure in the
+    range those stages occupy has to be one of the figures the table holds
+    for them - which is what catches a corrected table the prose did not follow
+    - and wherever a figure stands directly after a stage's name it has to be
+    THAT stage's, which is what catches the swap.
+
+    The second is a reading of one shape, "<stage> 57.9 h" with or without a
+    possessive or a bracket, and says nothing about a figure that stands
+    anywhere else in its sentence.
+    """
+    _m38, m455, _both = _measured()
+    hours = {n: round(m455[n] / 3600, 1)
+             for n in ("signalp", "tmbed", "interpro")}
+    assert len(set(hours.values())) == len(hours), (
+        "two of the three now round to one figure, so a swap between them is "
+        "no longer visible at this precision", hours)
+    called = {"signalp": "signalp", "tmbed": "tmbed", "interpro": "interpro",
+              "interproscan": "interpro"}
+    pairs = 0
+    for path in DOCS:
+        flat = _norm(_text(path)).replace("**", "")
+        for m in re.finditer(r"(?<![\d.,])(5[5-9]\.\d) h\b", flat):
+            assert float(m.group(1)) in hours.values(), (
+                f"{os.path.basename(path)} quotes {m.group(1)} h and none of "
+                f"signalp, tmbed and interpro took that: {hours}. Context: "
+                f"...{flat[max(0, m.start() - 80):m.end() + 20]}")
+        for m in re.finditer(r"\b(SignalP|TMbed|InterProScan|signalp|tmbed|"
+                             r"interpro)`?(?:'s)?(?: own)? \(?(\d\d\.\d) h\b",
+                             flat):
+            name = called[m.group(1).lower()]
+            assert float(m.group(2)) == hours[name], (
+                f"{os.path.basename(path)} gives {m.group(1)} "
+                f"{m.group(2)} h; the table holds {hours[name]} h for it")
+            pairs += 1
+    assert pairs >= 9, f"only {pairs} stage-and-hours pairs were found to check"
+
+    # the whole hours, in the two comments that still carry them
+    whole = round(m455["interpro"] / 3600)
+    prose = _norm(_py_prose(METAANNOT_PY) + "\n" + _tests_prose())
+    said = re.findall(r"455,571-protein run it went (\d+) hours|InterProScan "
+                      r"ran (\d+) hours on the 455,571-protein run", prose)
+    assert len(said) >= 2, said
+    for a, b in said:
+        assert int(a or b) == whole, (a or b, whole)
+
+
+def test_the_saving_the_readme_quotes_is_a_replay_at_the_workers_it_names(ma):
+    """README's two claims about what the dispatch order is worth, replayed.
+
+    The paragraph insists that the slot count is part of the claim, and then
+    quoted the saving at that run's own worker count as a pair of figures
+    nothing computed. They were the old table's. Parsed here with the worker
+    count the sentence names, and replayed through the same model of the
+    dispatch loop and the same durations the CHANGELOG's table is held to.
+    """
+    from test_scheduler import (MEASURED_38K, MEASURED_455K, _critical_path,
+                                _ordinal_only, _replay)
+    readme = _norm(_text(README))
+
+    m = re.search(r"at the default `stage_workers: (\d)` it lands the whole "
+                  r"pipeline exactly on the dependency graph's critical path",
+                  readme)
+    assert m, "README no longer says where the default worker count lands"
+    assert int(m.group(1)) == ma.DEFAULT_CONFIG["stage_workers"]
+    for durations in (MEASURED_38K, MEASURED_455K):
+        now, _ = _replay(ma, durations, ma.stage_priority, int(m.group(1)))
+        assert now == _critical_path(ma, durations), durations is MEASURED_38K
+
+    m = re.search(r"at `stage_workers: (\d)`, which is what the "
+                  r"455,571-protein run used, the same reordering saves "
+                  r"([\d.]+) h and is still ([\d.]+) h above the critical path",
+                  readme)
+    assert m, "README no longer prices the reordering at that run's workers"
+    slots = int(m.group(1))
+    was, _ = _replay(ma, MEASURED_455K, _ordinal_only(ma), slots)
+    now, _ = _replay(ma, MEASURED_455K, ma.stage_priority, slots)
+    floor = _critical_path(ma, MEASURED_455K)
+    assert float(m.group(2)) == round((was - now) / 3600, 1), (
+        f"README says the reordering saves {m.group(2)} h at {slots} workers; "
+        f"a replay gives {(was - now) / 3600:.2f} h")
+    assert float(m.group(3)) == round((now - floor) / 3600, 1), (
+        f"README says that leaves it {m.group(3)} h above the critical path; "
+        f"a replay gives {(now - floor) / 3600:.2f} h")
+
+
+def test_the_tutorial_start_table_is_table_order_replayed_over_the_durations(
+        ma):
+    """When each stage started on the larger run, against the model.
+
+    That run predates the dispatch order, so what it ran is table order at
+    the worker count the TUTORIAL names. Replaying that over MEASURED_455K
+    gives a start for every stage, and the table in the resource guide is
+    compared with it row by row - which is how the row for signalp turned out
+    to carry diamond's DURATION where the moment diamond finished belonged.
+    InterProScan's start is the sum of the durations queued ahead of it and
+    is the figure the whole scheduling argument rests on, so a correction to
+    any of them has to reach it.
+
+    The comparison is with a MODEL of the dispatch loop and not with that
+    run's log, which is not in this tree. The CHANGELOG entry that corrected
+    the table says the two agree; this does not check that they do.
+    """
+    from test_scheduler import MEASURED_455K, _replay
+    text = _text(TUTORIAL)
+    m = re.search(r"with `stage_workers: (\d)`, the stages started here:", text)
+    assert m, "the resource guide no longer says how many workers that run had"
+    slots = int(m.group(1))
+    # a constant key is table order: the sort is stable and reverse=True does
+    # not reverse the order of equal keys
+    total, started = _replay(ma, MEASURED_455K, lambda name: 0, slots)
+
+    block = re.search(r"^\| start \| stage \| why then \|\n\|[-|]+\|\n"
+                      r"((?:\|.*\|\n)+)", text, re.M)
+    assert block, "the resource guide's start table is no longer there"
+    seen = set()
+    for line in block.group(1).splitlines():
+        when, stages = [c.strip().replace("**", "")
+                        for c in line.strip("|").split("|")][:2]
+        value, unit = re.match(r"([\d.]+) (s|h)$", when).groups()
+        for name in re.findall(r"`(\w+)`", stages):
+            at = started[name]
+            if unit == "s":
+                assert abs(at - float(value)) <= 1, (
+                    f"TUTORIAL starts {name} at {when}; table order over the "
+                    f"measured durations starts it at {at:.0f} s")
+            else:
+                assert float(value) == round(at / 3600, 1), (
+                    f"TUTORIAL starts {name} at {when}; table order over the "
+                    f"measured durations starts it at {at / 3600:.2f} h")
+            seen.add(name)
+    assert "interpro" in seen and len(seen) >= 10, sorted(seen)
+
+    flat = _norm(text).replace("**", "")
+    late = re.findall(r"started (\d+) hours in", flat)
+    assert len(late) >= 2, late
+    assert {int(h) for h in late} == {round(started["interpro"] / 3600)}
+
+    # the overlap the planning rule's explanation is built on
+    m = re.search(r"it overlaps TMbed for ([\d.]+) h and SignalP for ([\d.]+) h"
+                  r", a little over half its life, then runs its last "
+                  r"([\d.]+) h", flat)
+    assert m, "the resource guide no longer says how InterProScan overlapped"
+    end = {n: started[n] + MEASURED_455K[n]
+           for n in ("tmbed", "signalp", "interpro")}
+    for said, secs in zip(m.groups(), (end["tmbed"] - started["interpro"],
+                                       end["signalp"] - started["interpro"],
+                                       end["interpro"] - end["signalp"])):
+        assert float(said) == round(secs / 3600, 1), (m.group(0), secs / 3600)
+    assert 0.5 < (end["signalp"] - started["interpro"]) / \
+        MEASURED_455K["interpro"] < 0.6
+
+    # and the run's own total, which README, TUTORIAL and CLAUDE.md all quote:
+    # a MEASUREMENT, not a replay, so what is held here is that the model
+    # still lands on it
+    for path in DOCS:
+        said = re.findall(r"in \*{0,2}(8\d\.\d) h\*{0,2}", _norm(_text(path)))
+        assert said, f"{os.path.basename(path)} no longer gives that run's total"
+        for hours in said:
+            assert float(hours) == round(total / 3600, 1), (
+                f"{os.path.basename(path)} says that run took {hours} h and "
+                f"table order over the measured durations ends at "
+                f"{total / 3600:.2f} h: the table, the model or the sentence "
+                "has moved")
+
+
+def test_the_changelog_names_every_makespan_the_corrected_table_replaced(ma):
+    """The figures earlier releases shipped, replayed from the table they had.
+
+    Correcting MEASURED_455K moved every cell of the larger run's rows in the
+    dispatch-ordering entry's table, and that table was re-derived IN a
+    shipped section because the test above replays it. A shipped section is
+    otherwise a record, and its opening still quotes two of the figures the
+    table no longer shows. So the record of what shipped has to be somewhere,
+    and it has to be a derivation rather than a memory: the table as it
+    shipped is kept beside the corrected one, replayed here, and every
+    makespan it gives that the corrected table does not is required to stand
+    in this file as the left-hand side of an `old –> new` pair.
+
+    Only the left-hand sides are held. The right-hand sides are the corrected
+    table's and the test above already replays those where they are printed.
+    """
+    from test_scheduler import (COHORT_SELECTION, MEASURED_455K,
+                                SHIPPED_455K_BEFORE_THE_CORRECTION,
+                                _ordinal_only, _replay)
+    replaced = {}
+    for selection, slots in ((None, 3), (None, 4), (COHORT_SELECTION, 3)):
+        for key in (_ordinal_only(ma), ma.stage_priority):
+            old, _ = _replay(ma, SHIPPED_455K_BEFORE_THE_CORRECTION, key,
+                             slots, selection)
+            new, _ = _replay(ma, MEASURED_455K, key, slots, selection)
+            if round(old / 3600, 1) != round(new / 3600, 1):
+                replaced[round(old / 3600, 1)] = round(new / 3600, 1)
+    assert len(replaced) >= 6, replaced
+    txt = _norm(_text(CHANGELOG))
+    recorded = {float(a): float(b)
+                for a, b in re.findall(r"([\d.]+) –> ([\d.]+) h", txt)}
+    missing = sorted(set(replaced) - set(recorded))
+    assert not missing, (
+        f"the table shipped {missing} h and the corrected one does not; "
+        "nothing in the CHANGELOG records what replaced them")
+    # the section that shipped them still says so, which is what makes the
+    # record above necessary rather than tidy
+    opening = re.search(r"^## v0\.7\.0\b.*?(?=^### )", _text(CHANGELOG),
+                        re.M | re.S)
+    assert opening, "the CHANGELOG no longer has a v0.7.0 section"
+    quoted = {float(h) for h in re.findall(r"\*\*([\d.]+) h\*\*",
+                                           opening.group(0))}
+    assert quoted and quoted <= set(replaced), (
+        "v0.7.0's opening quotes a makespan the table it shipped with does "
+        f"not replay to: {sorted(quoted - set(replaced))}")
+
+
 def test_the_changelog_says_which_console_milestone_shipped(ma):
     # symptom risk: "the console shipped" reads as "the console is finished".
     # M1 is a watcher; the preflight checklist, the directory picker and
@@ -2529,8 +3071,8 @@ def _cost3_before_interpro(ma):
 
     The number the tie cost: with the cost rank as the whole sort key these
     stages all tied with interpro and kept their table positions ahead of it,
-    which is why the longest stage in the pipeline was dispatched seventh of
-    its own rank.
+    which is why the longest stage on the reference run was dispatched seventh
+    of its own rank.
     """
     names = [st["name"] for st in ma.STAGES]
     return sum(1 for st in ma.STAGES[:names.index("interpro")]
@@ -3086,7 +3628,7 @@ COUNT_PROSE = {
                                 "stage in them",
                      _tied_dispatch_groups),
     "two entries": ("PROSE", "a group heading, counted by the group test"),
-    "five entries": ("DERIVED", "the Unreleased/Fixed entries",
+    "six entries": ("DERIVED", "the Unreleased/Fixed entries",
                     lambda ma: sum(n for _h, n
                                    in _unreleased_fixed_groups())),
     # NOT "six groups", which is also the TUTORIAL's sentence about a real

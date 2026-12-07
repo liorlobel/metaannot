@@ -501,7 +501,7 @@ def test_naming_a_disabled_stage_with_only_overrides_its_flag(tmp_path,
 # --- misc stage behaviour ---------------------------------------------
 def test_interproscan_input_is_sanitised_of_non_iupac_residues(ma, tmp_path):
     # symptom: a single '*' (Prodigal keeps the terminal stop) aborts
-    # InterProScan with a Java exception hours into the longest stage.
+    # InterProScan with a Java exception hours into one of the longest stages.
     src = tmp_path / "in.faa"
     src.write_text(">P1\nMKVJU*\n>P2\nMKVA\n", encoding="utf-8")
     dst = str(tmp_path / "clean.faa")
@@ -894,9 +894,9 @@ def test_the_progress_interval_comes_from_the_config(ma, monkeypatch):
     assert ma._PROGRESS_INTERVAL == 0.0
 
 
-# --- the longest stage in the pipeline, and the only signal it gives ----
-# symptom: InterProScan ran 57 hours on the reference dataset with nothing on
-# stderr that said how far it had got, so an operator wanting an ETA had to
+# --- a stage that runs for days, and the only signal it gives ----------
+# symptom: InterProScan ran 57 hours on the 455,571-protein run with nothing
+# on stderr that said how far it had got, so an operator wanting an ETA had to
 # write a chunk-counting script against its -T tree by hand. The heartbeat can
 # count the same files.
 
