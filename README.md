@@ -79,8 +79,9 @@ pytest -q -m slow                        # the rest: resume, parallel vs serial
 ```
 
 A healthy default run on this tree is **1843 passed, 1 skipped, 6 xfailed, 38
-deselected**, in eight to thirteen minutes depending on the machine and the
-Python. Those numbers
+deselected**, in eight to thirteen minutes depending on the machine, the
+Python and whether R is there to run: the short end was timed where the R
+tests skip. Those numbers
 are the only yardstick you have for deciding whether your checkout is the one
 this document describes, so they are counted rather than estimated. The 38
 deselected are the `slow` marker, and they are the second command above.

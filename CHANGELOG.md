@@ -2,8 +2,8 @@
 
 ## v0.7.3 — 2026-12-07
 
-A release about what the tool says of itself: which build made a directory,
-which stage was the longest on a run, and where the console can be imported.
+A release about what the tool says of itself: which build made a run, which
+stage was the longest on a run, and where the console can be imported.
 No stage computes anything differently, and upgrading recomputes nothing.
 
 **A run now records the bytes that made it, and the console compares them.**
@@ -11,9 +11,9 @@ No stage computes anything differently, and upgrading recomputes nothing.
 five `metaannot.py` files that all said `0.2.0` and were four different
 builds, and a finished cohort could not say which of them produced it. Every
 run now records the sha256 of the file that ran, in `_run.source_sha256` and
-on the first line of its log. The console sets that digest against the one
-the engine it asked reports, where it used to compare version strings — a
-check that stayed silent in exactly the case it was written for. What the
+on the first line it writes to the log. The console sets that digest against
+the one the engine it asked reports, where it used to compare version strings
+— a check that stayed silent in exactly the case it was written for. What the
 page may conclude from a digest was cut down to what a digest can show: that
 the files differ, and not which is newer.
 
@@ -23,9 +23,10 @@ SignalP's duration in InterProScan's cell. On that run InterProScan is not the
 longest stage: it is third, behind SignalP and TMbed, and the longest of them
 ran 1.02× as long as the shortest. Every live sentence that had been computed
 from the old cells — in README, TUTORIAL, CLAUDE.md and the comments — has
-been re-derived, and each is now recomputed from the tables by a test that
-reads the prose. Nothing about the dispatch order moves: InterProScan is the
-longest stage on the reference run, which is the row the order rests on.
+been re-derived, and each is now held by a test: recomputed from the tables by
+one that reads the prose, wherever the sentence carries a figure. Nothing
+about the dispatch order moves: InterProScan is the longest stage on the
+reference run, which is the row the order rests on.
 
 **The console can be imported where it cannot serve, and says so there.** It
 did not import on Windows at all. It is written to now, and to refuse to
@@ -35,18 +36,21 @@ argued from CPython's documentation and source and from a simulation on
 POSIX, and every place that says it imports there says that too.
 
 These changes were read, before they shipped, by reviewers who had not
-written them. They found one defect in the new code — a value nested deeply
-enough, where the run record should hold a string, answered 500 on CPython
-3.15 — along with text that still stood beside the corrected figures
-describing the old ones, and tests that accepted documents they should have
-refused. All of it is fixed here and recorded under Fixed, with one thing
-named as not fixed: the same nesting in `host` or `started` still raises
-further down the page, as it did before.
+written them. They found one defect in the new code that took the page down —
+a value nested deeply enough, where the run record should hold a string,
+answered 500 on CPython 3.15 — and the new comparison misreading a version
+that was falsy, or that differed from the engine's only by a character a
+browser does not show; along with text that still stood beside the corrected
+figures describing the old ones, and tests that accepted documents they
+should have refused. All of it is fixed here and recorded under Fixed, with
+one thing named as not fixed: the same nesting in `host` or `started` still
+raises further down the page, as it did before.
 
 `SIGNATURE_VERSION`, `DESCRIBE_VERSION` and `DOCTOR_VERSION` do not move, and
 that was checked rather than assumed: no stage's `keys`, `deps` or cost
-changed since v0.7.2, `describe --json` only gained `metaannot_source`, and
-every one of `doctor`'s closed vocabularies holds the values it held then.
+changed since v0.7.2, `describe --json` and `doctor --json` each gained
+`metaannot_source` and lost nothing, and every one of `doctor`'s closed
+vocabularies holds the values it held then.
 `CONSOLE_VERSION` goes to `0.1.3`, because what the page says changed.
 
 Python 3.9 is still the floor and is still tested, on a pinned image: CI's 3.9
@@ -56,8 +60,9 @@ change failed in setup, before a test ran.
 
 ### Added
 
-**`source_sha256` in the state file, and the same digest on the log's first
-line.** `__version__` names a RELEASE and has never named a BUILD. The machine
+**`source_sha256` in the state file, and the same digest on the first line a
+run writes to its log.** `__version__` names a RELEASE and has never named a
+BUILD. The machine
 that produced the 8-plex cohort holds five `metaannot.py` files that all say
 `0.2.0` and are four different builds, and that cohort's own log opens with
 `metaannot 0.2.0 starting` — so "which version made this table" had no answer,
@@ -229,9 +234,20 @@ replay as 86.6 h against 72.9 h in its opening, calls InterProScan the longest
 stage in the pipeline at 57.9 h — SignalP's figure; InterProScan ran 56.8 h —
 gives the per-stage spread as 8×–66×, and says that inside every cost rank the
 runs order the stages both of them timed the same way, which the corrected
-table contradicts in the hours rank. v0.7.0's and v0.5.0's both carry the
-27-hour `dbcan` wait. None of that is edited, because a shipped section is a
-record. The replay table is the exception already made and recorded above,
+table contradicts in the hours rank. On that it rests the claims that one
+run's measurements are a fair table for every run and that a dataset an order
+of magnitude larger schedules the same way. It repeats the 57.9 h in its
+opening and again beside the 27.1 h start, where it also quotes 86.6 from the
+replay table; says in both the progress-probe entry and the scheduler entry
+that once the order is right what remains is `stage_workers` and InterProScan
+itself; says every hour InterProScan waited on the 455,571-protein run was an
+hour on the wall; calls it the longest stage in the pipeline there and again
+of the first wave an old test pinned; and counts `unipept` and `taxonomy`
+among the stages never enabled on a run with published durations, when the
+455,571-protein run ran both. v0.4.0's calls InterProScan the longest stage in
+the pipeline in its own account of that run. v0.7.0's and v0.5.0's both carry
+the 27-hour `dbcan` wait. None of that is edited, because a shipped section is
+a record. The replay table is the exception already made and recorded above,
 and the table as it shipped is kept in `tests/test_scheduler.py` beside the
 corrected one, so that the figures it produced are still a derivation and not
 a memory.
