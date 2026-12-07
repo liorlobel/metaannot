@@ -34,12 +34,13 @@ that acts.
 
 Python 3.9+, standard library only. SERVING NEEDS POSIX: an AF_UNIX socket, a
 flock, and a directory whose mode bits say who can reach it. Where the
-interpreter has none of those - native Windows - this file still imports and
-its readers and renderers work, because they are functions of bytes and dicts;
-serving is refused there by name, before anything is created, and nothing is
-bound in its place. See why_not_servable(). Nobody has run this file on
-Windows: that it imports there is argued from the standard library's
-documentation and from a simulation on POSIX, not measured.
+interpreter has none of those - native Windows - this file is written to
+import and its readers and renderers to run, because they need none of those
+names; serving is refused there by name, before anything is created, and
+nothing is bound in its place. See why_not_servable(). Nobody has run this
+file on Windows: that it imports there, and that its readers and renderers run
+there, is argued from the standard library's documentation and source and from
+a simulation on POSIX, not measured.
 """
 
 import argparse
@@ -851,6 +852,33 @@ def clip(text, limit):
     return "%s … (%d more characters)" % (text[:limit], len(text) - limit)
 
 
+def shown(val, limit, quote=False):
+    """A VALUE out of somebody else's JSON as bounded text. Never raises.
+
+    clip() is for a string. A state file can put anything where a string
+    belongs, and str() or repr() of a container WALKS it: an array nested tens
+    of thousands deep is valid JSON to a json module that will load it, and
+    repr() of the result is a RecursionError - which, raised inside a
+    renderer, is a 500 for the whole page about a run that is fine. Whether
+    such a file loads at all depends on the interpreter: driven on this
+    machine, CPython 3.15 loads 60,000 to 100,000 levels and 3.9 refuses
+    anything past about a thousand, so the suite's own Python never saw it.
+
+    `quote` asks for repr() of a string as well, which is what makes a
+    trailing newline or a stray space visible in a sentence that says two
+    values differ.
+    """
+    if val is None and not quote:
+        return ""
+    if isinstance(val, str) and not quote:
+        return clip(val, limit)
+    try:
+        return clip(repr(val), limit)
+    except RecursionError:
+        return "a JSON %s nested too deeply to print" % (
+            "object" if isinstance(val, dict) else "array")
+
+
 def stamp_epoch(s):
     """Seconds since the epoch for a '%Y-%m-%dT%H:%M:%S' engine stamp.
 
@@ -1008,8 +1036,10 @@ def build_digest(holder, key):
     # 80 and not the 40 used elsewhere for a stray value: a string that is
     # ALMOST a digest - the right hex in upper case, or with a newline after
     # it - is then shown whole, flaw included, and repr() is what makes a
-    # trailing newline visible at all.
-    return "unusable", clip(repr(val), 80)
+    # trailing newline visible at all. shown() and not clip(repr()): the
+    # value can be a container, and "never an error" has to survive one that
+    # is nested too deeply to print.
+    return "unusable", shown(val, 80, quote=True)
 
 
 def digest_label(source):
@@ -1082,9 +1112,19 @@ def build_view(run, engine_version, engine_source):
     mine = build_digest(run, "source_sha256")
     theirs = engine_source
     raw = run.get("version")
-    versions = ("unnamed" if not raw else
+    # `is None or == ""`, not truthiness: a version of 0, false or [] is a
+    # version the record NAMES, badly, and the header line prints it. Calling
+    # it "no version" put two sentences on one page that disagreed.
+    versions = ("unnamed" if raw is None or raw == "" else
                 "same" if raw == engine_version else "different")
-    rv, ev = clip(raw, 40), clip(engine_version, 40)
+    rv, ev = shown(raw, 40), shown(engine_version, 40)
+    if versions == "different" and not (
+            isinstance(raw, str) and re.fullmatch(r"[!-~]{1,40}", raw)):
+        # Anything but a short printable token is shown as repr(), for the
+        # reason build_digest() shows a near-digest that way: "0.7.2\n" and
+        # "0.7.2" are different strings that a browser prints as one token,
+        # under a sentence saying they differ.
+        rv = shown(raw, 80, quote=True)
     out = {"digests": "uncompared", "versions": versions, "level": None,
            "text": None, "run_source_kind": mine[0], "run_source": mine[1],
            "engine_source_kind": theirs[0], "engine_source": theirs[1]}
@@ -3217,12 +3257,18 @@ def render_vitals(v):
         build = v.get("build") or {}
         head = ('<p class="small muted mono">run %s · metaannot %s%s · pid %s '
                 'on %s · started %s</p>'
-                % (esc(run.get("run_id")), esc(run.get("version")),
+                # shown(), field by field: these are strings out of a state
+                # file, the fragment is refetched every few seconds, and the
+                # digest beside them is bounded - a 4 MB `version` made a 4 MB
+                # line here, and a nested one raised.
+                % (esc(shown(run.get("run_id"), 80)),
+                   esc(shown(run.get("version"), 40)),
                    " " + digest_html((build["run_source_kind"],
                                       build["run_source"]))
                    if build else "",
-                   esc(run.get("pid")), esc(run.get("host")),
-                   esc(run.get("started"))))
+                   esc(shown(run.get("pid"), 40)),
+                   esc(shown(run.get("host"), 120)),
+                   esc(shown(run.get("started"), 60))))
         # The console asks whatever --metaannot points at for the stage graph,
         # and that need not be the engine that made this directory. Where the
         # two disagree, the table below may be describing a different pipeline
@@ -3373,12 +3419,18 @@ def render_project_body(v):
     else:
         note = ""
     if v.get("unknown_stages"):
-        # A directory written by a newer engine. These records were simply
-        # dropped, with no mention, whenever _run.version happened to match.
+        # Records for stages this contract has none for. NOT "a directory
+        # written by a newer engine", which this comment and the sentence
+        # under it both used to say: a stage record carries a run_id and no
+        # digest, so which run left these, and with what build, is not
+        # something this page knows - and the build line above can be naming
+        # the very same digest for the run and for the engine. They were
+        # simply dropped, with no mention, whenever _run.version happened to
+        # match.
         note += ('<p class="small failmark">The state file also has records '
                  'for %s, which this contract has no stage for. They are not '
-                 'in the table below — the engine that wrote this directory '
-                 'knows stages the one at --metaannot does not.</p>'
+                 'in the table below — whichever engine recorded them knows '
+                 'stages the one at --metaannot does not.</p>'
                  % esc(", ".join(v["unknown_stages"])))
     return (
         live_marker(v["heartbeat"]["running"], project_sig(v), vitals_alert(v))
@@ -3727,12 +3779,24 @@ class Handler(BaseHTTPRequestHandler):
 # does not make a platform safe to serve on; lacking one makes it certain that
 # the code below would die on an AttributeError part-way through - after the
 # lock file exists, or after the bind - and that is what the gate prevents.
-# CPython's documentation gives Windows none of them. It also describes
-# something there that no name stands for: os.stat reports mode bits that say
-# nothing about which accounts can reach a directory, so why_not_private()
-# could not vouch for one even if the rest were supplied. Both sentences are
-# read off that documentation. The one thing a Windows machine has been seen
-# to do with this file is fail on `import fcntl`.
+#
+# WHERE "WINDOWS HAS NONE OF THEM" COMES FROM, name by name, because it is not
+# all from one place. CPython's documentation marks five Unix-only in so many
+# words: the fcntl module, os.getuid, os.O_NONBLOCK, signal.SIGHUP and
+# socketserver.UnixStreamServer ("not available on non-Unix platforms"). For
+# the other two it states a condition and does not mention Windows:
+# os.O_NOFOLLOW is "not present if they are not defined by the C library", and
+# for socket.AF_UNIX "If the AF_UNIX constant is not defined then this
+# protocol is unsupported". That a Windows build has neither is read off
+# CPython's SOURCE - Modules/socketmodule.h undefines AF_UNIX where
+# HAVE_SYS_UN_H is not set and PC/pyconfig.h leaves it unset; posixmodule.c
+# adds O_NOFOLLOW only under #ifdef - and off Microsoft's page for _open,
+# which lists no such flag. One more thing there is DEDUCED, and no name
+# stands for it: os.chmod on Windows "can only set the file's read-only flag",
+# so the mode bits os.stat reports cannot say which accounts reach a
+# directory, and why_not_private() could not vouch for one even if the rest
+# were supplied. None of it is measured. The one thing a Windows machine has
+# been seen to do with this file is fail on `import fcntl`.
 #
 # tests/test_console_contract.py holds this tuple to the code: every name the
 # file dereferences that Windows does not have must be here, and may be
@@ -3775,7 +3839,7 @@ def why_not_servable():
             "account can reach, under a lock, and this console does not "
             "serve without them: there is no TCP port to fall back to, by "
             "decision. Run it on the POSIX host that writes the results "
-            "directories. The readers in this file import and work here; "
+            "directories. The readers in this file need none of those names; "
             "nothing here serves what they read."
             % "\n    ".join(missing))
 

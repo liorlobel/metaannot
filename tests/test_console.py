@@ -1632,6 +1632,116 @@ def test_a_digest_field_full_of_markup_does_not_become_the_page(console,
     assert len(v["build"]["run_source"]) < 200
 
 
+@pytest.mark.parametrize("field", ["version", "run_id", "pid", "host",
+                                   "started"])
+def test_no_field_of_the_header_line_is_printed_unbounded(console, results,
+                                                          contract, field):
+    """symptom: the digest on the header line was bounded and the version
+    beside it was not - a 4 MB `_run.version` made a 4 MB line in a fragment
+    refetched every few seconds, under a test whose docstring said the digest
+    was bounded "like every other string out of a watched file"."""
+    state = built_by(contract, contract.version)
+    state[contract.run_key][field] = "<img src=x>" + "z" * (4 * 1024 * 1024)
+    results.state(state)
+    v = view_of(console, results, contract, log=False)
+    frag = console.render_project_body(console.decorate(v, contract))
+    assert len(frag) < 100 * 1024, len(frag)
+    assert "<img" not in frag and "z" * 1000 not in frag
+
+
+def nested(depth):
+    """A list inside a list, `depth` times. Built by hand because whether a
+    FILE like this loads depends on the interpreter - see shown()."""
+    out = []
+    for _ in range(depth):
+        out = [out]
+    return out
+
+
+@pytest.mark.parametrize("field", ["source_sha256", "version", "run_id",
+                                   "pid"])
+def test_a_field_nested_too_deeply_to_print_is_not_a_500(console, results,
+                                                         contract, field):
+    """symptom: with 90,000 nested arrays in `_run.source_sha256`, the project
+    page and /api/project answered 500 on CPython 3.15, where the build before
+    the digest comparison answered 200. build_digest() showed a value that was
+    not a digest as `clip(repr(val), 80)`, under a docstring saying "Never an
+    error", and repr() of a container walks it.
+
+    NOT REACHABLE THROUGH A FILE ON EVERY PYTHON, which is why this builds the
+    value instead of writing it: the json module of the interpreter this suite
+    usually runs on refuses to load anything nested past about a thousand
+    levels, so a test that went through the state file would pass there
+    whatever the console did. The premise is asserted first for that reason.
+
+    `host` and `started` are not in the list. Both are walked again outside
+    the header line - by the host comparison and by the timestamp parser - and
+    a value nested this deeply still raises there, as it did before this
+    change. That is a defect this test does not cover and nothing here fixes.
+    """
+    deep = nested(100_000)
+    with pytest.raises(RecursionError):
+        repr(deep)
+    assert console.shown(deep, 80, quote=True) == \
+        "a JSON array nested too deeply to print"
+    assert console.shown({"k": deep}, 80) == \
+        "a JSON object nested too deeply to print"
+
+    results.state(built_by(contract, contract.version, own_digest(contract)))
+    v = view_of(console, results, contract, log=False)
+    v["run"][field] = deep
+    v["build"] = console.build_view(v["run"], contract.version,
+                                    contract.source)
+    frag = console.render_project_body(console.decorate(v, contract))
+    assert len(frag) < 100 * 1024
+    if field == "source_sha256":
+        assert v["build"]["run_source_kind"] == "unusable"
+        assert "nested too deeply to print" in v["build"]["text"]
+    if field == "version":
+        assert v["build"]["versions"] == "different"
+        assert "nested too deeply to print" in v["build"]["text"]
+
+
+@pytest.mark.parametrize("shape", ["%s\n", "%s ", " %s", "%s\u200b"],
+                         ids=["newline after", "space after", "space before",
+                              "zero-width space after"])
+def test_two_versions_a_browser_prints_alike_are_shown_as_they_differ(
+        console, contract, shape):
+    """symptom: `_run.version` of "0.7.2\\n" against an engine reporting
+    "0.7.2" is a difference, correctly, and the sentence reporting it printed
+    "0.7.2 against 0.7.2" - the defect the digest branch already avoided by
+    printing a near-digest as repr()."""
+    raw = shape % contract.version
+    build = console.build_view(
+        {"version": raw, "source_sha256": own_digest(contract)},
+        contract.version, contract.source)
+    assert (build["digests"], build["versions"], build["level"]) == \
+        ("same", "different", "warn")
+    assert "%s against %s" % (repr(raw), contract.version) in build["text"]
+
+
+@pytest.mark.parametrize("version", [0, False, [], {}, 0.0],
+                         ids=["0", "false", "[]", "{}", "0.0"])
+def test_a_falsy_version_is_a_version_the_record_names_not_a_missing_one(
+        console, contract, version):
+    """symptom: `{"version": 0}` was "unnamed". Under an equal digest the page
+    said nothing where `{"version": 1}` warned, and without a digest it said
+    "The record names no version either" a line below a header reading
+    "metaannot 0"."""
+    ours = own_digest(contract)
+    build = console.build_view({"version": version, "source_sha256": ours},
+                               contract.version, contract.source)
+    assert (build["digests"], build["versions"], build["level"]) == \
+        ("same", "different", "warn")
+    build = console.build_view({"version": version}, contract.version,
+                               contract.source)
+    assert build["versions"] == "different"
+    assert "no version" not in build["text"]
+    for absent in ({}, {"version": None}, {"version": ""}):
+        assert console.build_view(dict(absent, run_id="r"), contract.version,
+                                  contract.source)["versions"] == "unnamed"
+
+
 @pytest.mark.usefixtures("serving")
 def test_the_startup_banner_names_the_build_the_console_asked(console,
                                                               contract):
@@ -2305,7 +2415,7 @@ def test_a_stage_record_that_is_not_an_object_is_a_bad_row(console, results,
 def test_a_stage_the_contract_does_not_know_is_named_not_dropped(console,
                                                                  results,
                                                                  contract):
-    """A directory written by a newer engine. These records were dropped with
+    """Records for stages the contract has none for. They were dropped with
     no mention whenever _run.version happened to match."""
     state = running_state(contract, age=10)
     state["quantum_fold"] = {"status": "ok", "seconds": 1.0}
@@ -2315,6 +2425,11 @@ def test_a_stage_the_contract_does_not_know_is_named_not_dropped(console,
     html = console.render_project(v, contract)
     assert "quantum_fold" in html
     assert "no stage for" in html
+    # ...and without saying who wrote the DIRECTORY, which a leftover stage
+    # record cannot show: it carries a run_id and no digest, and the build
+    # line a few lines up can be naming one digest for the run and the engine.
+    assert "whichever engine recorded them" in html
+    assert "wrote this directory" not in html
 
 
 # ----------------------------------------------------------------------

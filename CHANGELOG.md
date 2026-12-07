@@ -15,8 +15,10 @@ that ran, in `_run.source_sha256` and on the banner
 `doctor --json` carry it as `metaannot_source`. Adding a key is not a
 `DESCRIBE_VERSION` or `DOCTOR_VERSION` bump, so neither is bumped.
 
-**RECORDED, NEVER COMPARED.** Nothing in the cache, the resume decision or any
-stage signature reads it. A digest that invalidated stages would make every
+**RECORDED, AND NEVER COMPARED BY THE ENGINE.** Nothing in the cache, the
+resume decision or any stage signature reads it. The console does compare it,
+to print a sentence that decides nothing; that is under Fixed, below. A digest
+that invalidated stages would make every
 edit to this file discard days of InterProScan — precisely the failure
 `SIGNATURE_VERSION` exists to prevent, arriving by another door.
 `test_the_source_digest_is_recorded_and_never_compared` pins it from both
@@ -124,12 +126,20 @@ tests beside it take the names away from a child interpreter on POSIX and
 import the console in it. That shows the module body, the readers and the
 refusal work without the names; it does not show what a Windows kernel, a CRT
 or `os.path` there does, and which names Windows lacks is transcribed from
-CPython's documentation.
+CPython's documentation and, for `socket.AF_UNIX` and `os.O_NOFOLLOW`, which
+the documentation leaves conditional without mentioning Windows, from its
+source.
 `test_no_reader_and_no_import_touches_a_name_windows_does_not_have` classifies
-every standard-library name the file dereferences, so a new one cannot arrive
-unclassified, and the serving tests skip through the console's own
-`why_not_servable()` rather than through `os.name`, so the suite and the
-program cannot disagree about where serving is possible.
+every standard-library name the file dereferences by attribute, by from-import
+or by a `getattr` with a literal name and no default, so a new one cannot arrive that
+way unclassified; it also fails if a serving-side function is named from a
+reader, which is what "behind the gate" has to mean. The serving tests skip
+through the console's own `why_not_servable()` rather than through `os.name`,
+so the suite and the program cannot disagree about where serving is possible.
+And the refusal is tested in a second shape with one name denied instead of
+all of them: with every name gone, serving code that got past a missing gate
+dies on the first of them before it has made anything, so "nothing was left
+behind" could not fail there whatever the gate did.
 
 #### One warning that could not fire in the case it was written for
 
@@ -159,7 +169,11 @@ digest says nothing on the page, except under a version string that disagrees,
 which one file cannot produce and which is therefore reported rather than
 trusted. And no sentence says a *directory* was written by a build any more:
 `_run` belongs to the last run to claim it, and the stage records an earlier
-run left there carry no digest.
+run left there carry no digest. That took a second sentence as well as the
+first: the line about records for stages the contract does not have said "the
+engine that wrote this directory knows stages the one at `--metaannot` does
+not", under a build line that could be naming one digest for both, and it says
+"whichever engine recorded them" now.
 
 Absent is not a mismatch. A record from before the digest, an engine from
 before it, the engine's own `"unknown"`, and anything else that is not a whole
@@ -168,16 +182,46 @@ are never compared as digests, and nothing is tidied first, because a tidied
 value is in neither file. Those cases fall back to the version strings and SAY
 that they did: a difference is still a warning, and agreement is one muted
 line, because a silent page over agreeing version strings is the original
-defect again. That muted line is all the pair above gets, and all any
-directory written before the digest will ever get: the tag recorded no digest,
-so there is nothing for the new comparison to fire on. What it can settle is a
-pair of builds that both record one.
+defect again. That muted line is all the pair above gets. Every run record
+written before the digest is in the same position — compared on its version
+string and nothing else, a warning where the strings differ and that muted
+line where they agree — because such a record carries no digest, so there is
+nothing for the new comparison to fire on. What it can settle is a pair of
+builds that both record one.
+
+The version strings themselves are read more carefully than they were. A
+version of `0`, `false` or `[]` is a version the record names, badly, and is
+no longer called "no version" a line under a header that prints it. And a
+version that differs from the engine's only by something a browser does not
+show — a trailing newline, a space, a zero-width character — is printed as its
+Python `repr`, as a near-digest already was, instead of as "0.7.2 against
+0.7.2".
 
 None of it is an alarm, a write or an import. `vitals_alert()` does not read
 the verdict; the new code opens no file; and the engine's digest reaches the
 console only through `describe --json`. The console does not hash the file at
-`--metaannot`, and it reads that document once, so an engine replaced under a
-running console is not noticed — the page goes on naming the build it asked.
+`--metaannot`, and it builds its contract — the stage list and the digest —
+from that document once, so an engine replaced under a running console is not
+noticed: the page goes on naming the build it asked, while the per-project
+`describe --json --config` forks, which run whatever is at `--metaannot` by
+then and decide the OFF rows, carry a `metaannot_source` nothing reads.
+
+A value that is not a string cannot take the page down. The first version of
+this comparison printed a field that was not a digest as the `repr` of
+whatever was there, and the `repr` of a container walks it: with 90,000 nested
+arrays in
+`_run.source_sha256`, the project page and `/api/project` answered 500 on
+CPython 3.15, where the console before this change answered 200. An
+independent review of this change found it before it shipped. `shown()` prints
+such a value as "a JSON array nested too deeply to print", and the header
+line's own fields — run id, version, pid, host, start time — go through it
+too, so none of them is printed unbounded or walked there any more. A value
+nested that deeply in `host` or `started` still raises further down the page,
+as it did before; that is not fixed here. The suite's own Python could not
+have shown any of it through a state file, because its `json` refuses to load
+anything nested past about a thousand levels, so
+`test_a_field_nested_too_deeply_to_print_is_not_a_500` builds the value by
+hand and asserts that premise first.
 `test_the_build_digest_the_console_compares_is_the_one_the_engine_records`
 reads both keys from what the real engine emits, a real run's state file
 included, so a rename on either side fails it, and

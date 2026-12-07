@@ -1097,14 +1097,18 @@ def test_a_parked_output_is_not_offered_to_the_console_as_work_in_progress(
 # still opened by a POSIX kernel, no CRT text mode exists to translate a byte,
 # os.replace and file sharing behave as they do here, and stderr is not a
 # cp1252 console. Which names Windows lacks is transcribed below from CPython's
-# documentation and nobody here has measured it; a name filed under the wrong
-# heading is a hole this cannot see. Only a run on Windows closes that.
+# documentation - and, for socket.AF_UNIX and os.O_NOFOLLOW, which the
+# documentation leaves conditional without mentioning Windows, from its source
+# - and nobody here has measured it; a name filed under the wrong heading is a
+# hole this cannot see. Only a run on Windows closes that.
 
-# Every standard-library name the console's code dereferences, by whether
-# Windows has it. NEGATIVE SPACE: a name in neither set fails the test below,
-# so a new `os.something` cannot arrive unclassified - and the names under
-# WINDOWS_LACKS are exactly what the child interpreter is denied, so the list
-# the simulation removes cannot fall behind the code it is simulating for.
+# Every standard-library name the console's code dereferences - by attribute,
+# by `from module import name`, or by a getattr() with a literal name and no
+# default - by whether Windows has it. NEGATIVE SPACE: a name in neither set
+# fails the test below, so a new `os.something` cannot arrive that way
+# unclassified - and the names under WINDOWS_LACKS are exactly what the child
+# interpreter is denied, so the list the simulation removes cannot fall behind
+# the code it is simulating for.
 WINDOWS_LACKS = frozenset("""
 fcntl.LOCK_EX fcntl.LOCK_NB fcntl.flock
 os.O_NOFOLLOW os.O_NONBLOCK os.getuid
@@ -1137,7 +1141,10 @@ time.strptime time.time
 urllib.parse.parse_qs urllib.parse.urlparse
 """.split())
 # The definitions that sit behind the gate: main() and serve() refuse before
-# any of them runs, and ConsoleServer refuses in its own __init__.
+# any of them runs, and ConsoleServer refuses in its own __init__. A list
+# written by hand is only a claim, so the test below also fails if any of
+# these is NAMED from a definition outside this set other than main() - which
+# is what "behind the gate" has to mean for the list to be worth anything.
 SERVING_SIDE = frozenset(("ConsoleServer", "banner", "runtime_dir", "serve",
                           "socket_path", "take_socket_name"))
 
@@ -1152,20 +1159,38 @@ def stdlib_names_by_site():
     evaluated while the module is being imported, which is more than module
     scope: the bases of a class statement, a decorator, a default argument
     and the statements of a class body all run at import, and the second
-    thing that broke the Windows import was exactly a base class. What this
-    cannot see is a name reached some other way: through an alias, or a
-    getattr() with a computed string.
+    thing that broke the Windows import was exactly a base class.
+
+    A `from module import name` is a dereference WHERE THE STATEMENT RUNS, and
+    so is `getattr(module, "name")` with a literal and no default: the first
+    version of this gave a from-import no site at all and did not see the
+    getattr, so `from os import getuid` inside a reader, and
+    `getattr(os, "getuid")()` in one, both passed.
+
+    What this cannot see is a name reached some other way: through an alias,
+    a getattr() with a computed string, or a getattr() with a literal AND a
+    default - which is how console.py takes os.O_NONBLOCK, os.O_BINARY and
+    socketserver.UnixStreamServer, on purpose, and why os.O_BINARY is in
+    neither set below.
     """
     tree = ast.parse(source())
     mods, sites = set(), {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             mods |= {(a.asname or a.name).split(".")[0] for a in node.names}
-        if isinstance(node, ast.ImportFrom):
-            for a in node.names:
-                sites.setdefault("%s.%s" % (node.module, a.name), set())
 
     def visit(node, where, top):
+        if isinstance(node, ast.ImportFrom):
+            for a in node.names:
+                sites.setdefault("%s.%s" % (node.module, a.name),
+                                 set()).add(where)
+        if (isinstance(node, ast.Call)
+                and getattr(node.func, "id", None) == "getattr"
+                and len(node.args) == 2
+                and getattr(node.args[0], "id", None) in mods
+                and isinstance(getattr(node.args[1], "value", None), str)):
+            sites.setdefault("%s.%s" % (node.args[0].id, node.args[1].value),
+                             set()).add(where)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
                              ast.Lambda)):
             inner = top if where is None else where
@@ -1239,6 +1264,18 @@ def test_no_reader_and_no_import_touches_a_name_windows_does_not_have():
     assert not astray, (
         "a name Windows does not have is dereferenced at import, or outside "
         "the serving side where no gate stands in front of it: %s" % astray)
+
+    # ...and the serving side is only "behind the gate" if nothing else calls
+    # into it. Driven: `if not roots: runtime_dir()` added to discover(), a
+    # reader, passed everything above.
+    named = sorted(
+        (node.id, getattr(top, "name", "module scope"))
+        for top in ast.parse(source()).body for node in ast.walk(top)
+        if isinstance(node, ast.Name) and node.id in SERVING_SIDE
+        and getattr(top, "name", None) not in SERVING_SIDE | {"main"})
+    assert not named, (
+        "a serving-side definition is named outside the serving side, where "
+        "no gate stands in front of it: %s" % named)
 
     asked = serving_needs()
     owed = {n for n in WINDOWS_LACKS if not n.startswith("fcntl.")}
@@ -1395,7 +1432,11 @@ def _():
     def run_main():
         real, sys.stderr = sys.stderr, Captured()
         try:
-            return con.main([work, "--metaannot", engine_py,
+            # `results`, not `work`: the runtime directory this would make
+            # is <work>/runtime, and with `work` itself watched the veto on
+            # putting a socket inside a watched tree refused it first -
+            # whatever the gate did.
+            return con.main([results, "--metaannot", engine_py,
                              "--python", sys.executable])
         finally:
             sys.stderr = real
@@ -1416,9 +1457,8 @@ json.dump(out, sys.stdout)
 """
 
 
-@pytest.fixture(scope="module")
-def windows_shaped(tmp_path_factory):
-    """What one child interpreter reported after being denied WINDOWS_LACKS,
+def shaped(tmp_path_factory, lacks):
+    """What one child interpreter reported after being denied `lacks`,
     importing the console and using it."""
     work = tmp_path_factory.mktemp("shape")
     probe = work / "probe.py"
@@ -1426,7 +1466,7 @@ def windows_shaped(tmp_path_factory):
     (work / "w").mkdir()
     proc = subprocess.run(
         [sys.executable, str(probe), CONSOLE_PY, METAANNOT_PY,
-         str(work / "w"), ",".join(sorted(WINDOWS_LACKS)),
+         str(work / "w"), ",".join(sorted(lacks)),
          ",".join(ABSENT_SOMEWHERE)],
         capture_output=True, text=True, timeout=600, cwd=str(work))
     assert proc.returncode == 0, (
@@ -1436,9 +1476,30 @@ def windows_shaped(tmp_path_factory):
     # A shape that did not take proves nothing, so it is checked before any
     # test believes it: each name really was gone when the console was
     # imported.
-    assert set(report["took"]) == WINDOWS_LACKS and all(
+    assert set(report["took"]) == set(lacks) and all(
         report["took"].values()), report["took"]
     return report
+
+
+@pytest.fixture(scope="module")
+def windows_shaped(tmp_path_factory):
+    """Every name in WINDOWS_LACKS denied."""
+    return shaped(tmp_path_factory, WINDOWS_LACKS)
+
+
+# ONE name denied, and the last one the serving side reaches. With every name
+# gone, serving code that got past a missing gate would die on the FIRST of
+# them - os.getuid in runtime_dir(), os.O_NOFOLLOW in take_socket_name() -
+# before it had made anything, so "nothing was left behind" could not fail
+# there whatever the gate did. With only this one gone it gets as far as the
+# runtime directory and the lock file before it meets what is missing, and
+# those two assertions are the ones that decide. Driven both ways.
+ONE_NAME_SHORT = frozenset(("signal.SIGHUP",))
+
+
+@pytest.fixture(scope="module")
+def one_name_short(tmp_path_factory):
+    return shaped(tmp_path_factory, ONE_NAME_SHORT)
 
 
 def test_the_console_imports_where_fcntl_and_unix_sockets_do_not_exist(
@@ -1494,22 +1555,32 @@ def test_every_read_open_asks_for_o_binary_wherever_the_platform_has_it(
         "these read opens did not ask for O_BINARY: %s" % without)
 
 
+@pytest.mark.parametrize("shape", ["windows_shaped", "one_name_short"])
 def test_serving_is_refused_by_name_before_anything_is_made_where_it_cannot_work(
-        windows_shaped):
+        shape, request):
     """symptom: with the import fixed and no gate, `console.py DIR` on Windows
     forks the engine for its contract and then dies in socket_path() on
     `os.getuid` with a traceback - or, handed a uid, makes a runtime directory
     and only then finds it cannot use it. Refusing after creating is not
     refusing.
+
+    In two shapes, because one cannot show both halves. Every name denied is
+    the platform this is for, and there the refusal has to name them all. One
+    name denied is where "before anything is made" is decided - see
+    ONE_NAME_SHORT - and there the refusal has to name that one and no other.
     """
-    r = windows_shaped
+    r = request.getfixturevalue(shape)
+    missing = serving_needs() & set(r["took"])
+    assert missing, "this shape denies nothing the serving side asks about"
     assert "import" not in r["failed"], "it did not import; see the test above"
     assert "serving" not in r["failed"], r["failed"]["serving"]
     assert r["main"] == "returned 2", (r["main"], r["main_stderr"])
     assert r["main_stderr"].startswith("console: "), r["main_stderr"]
     for name in sorted(serving_needs()):
-        assert name in r["main_stderr"], (
-            "the refusal does not name %s:\n%s" % (name, r["main_stderr"]))
+        assert (name + " - " in r["main_stderr"]) == (name in missing), (
+            "the refusal %s %s:\n%s"
+            % ("does not name" if name in missing else "names", name,
+               r["main_stderr"]))
     assert not r["main_forked_the_engine"], \
         "main() ran describe before refusing a platform it cannot serve on"
     assert not r["main_made_a_runtime_dir"], \

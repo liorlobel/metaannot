@@ -163,8 +163,12 @@ Windows failures. That one is gone: v0.4.0 rewrote
 separator-agnostic and passes on both. Stale-lock reclamation is no longer a
 Windows exception either: `_holder_is_alive` asks `OpenProcess`, which answers
 without touching the process, rather than `os.kill(pid, 0)`, which there calls
-`TerminateProcess`. The console's tests have never been run on Windows, so
-nothing here can say how they behave.
+`TerminateProcess`. The console's tests were run on Windows before
+`console/console.py` could be imported there, and nearly all of them errored
+on its `import fcntl` (`docs/memo-to-the-mac-session.md` has the counts).
+Nobody has run them there since that import was guarded, so how they behave
+now — the serving ones are written to skip through `why_not_servable()` — is
+deduced and not measured.
 
 Offline, and needs none of the external tools: where a stage shells out to
 hmmsearch, DIAMOND or MMseqs2 the binary is a stub on `PATH` that writes a
@@ -3120,22 +3124,30 @@ strings are precisely what has already been shown not to identify a build.
 The console does not hash the file at `--metaannot` itself. The digest that
 belongs with the stage list is the one reported by the process that supplied
 the stage list, and both are read once, at startup: replace that file under a
-running console and the page goes on describing the engine it asked.
+running console and the stage list, and the digest printed beside it, stay the
+ones it asked for. One thing is asked again, of whatever is at `--metaannot` by
+then: each project's config — its `config.effective.yaml`, or the file
+`_run.config_path` names where there is none — goes through
+`describe --json --config` the first time the project is polled and again
+whenever that file changes. Only `config.run` is taken from that answer, which
+decides the rows that read OFF; the `metaannot_source` in it is compared with
+nothing, so that column can come from a build the top bar does not name.
 
 **Serving needs POSIX, and where there is none the console says so instead of
 half-starting.** The page goes out over a UNIX socket, under a `flock`, in a
 directory whose mode bits say who can reach it. Where the interpreter lacks any
-of the names that takes — native Windows — `console.py` still imports, and its
-readers and renderers still work, because they are functions of bytes and
-dicts; but `main()` refuses by name before it forks the engine or creates
-anything, and there is no TCP port to fall back to, by decision. Until that
+of the names that takes — native Windows — `console.py` is written to import,
+and its readers and renderers to run, because they need none of those names;
+but `main()` refuses by name before it forks the engine or creates anything,
+and there is no TCP port to fall back to, by decision. Until that
 gate existed the file could not be imported there at all: a bare
 `import fcntl`, and behind it a class statement naming
 `socketserver.UnixStreamServer`, which the standard library defines only where
-`socket` has `AF_UNIX`. **Nobody has run it on Windows.** That it imports there
-is argued from CPython's documentation and from a test that takes those names
-away from a child interpreter on POSIX, and
-`tests/test_console_contract.py` says what that simulation cannot see.
+`socket` has `AF_UNIX`. **Nobody has run it on Windows.** That it imports
+there, and that its readers and renderers run there, is argued from CPython's
+documentation and source and from a test that takes those names away from a
+child interpreter on POSIX, and `tests/test_console_contract.py` says what
+that simulation cannot see.
 
 Run it on the host that writes the results directories — it reads local files,
 so it has to be where they are:
