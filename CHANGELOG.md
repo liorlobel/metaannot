@@ -26,7 +26,7 @@ the monkeypatch would miss. `"unknown"` when the file cannot be read
 (zipimport, a frozen bundle, a copy already replaced) — deliberately not
 hash-shaped, so a reader can tell "I could not look" from an answer.
 
-### Fixed three entries, in two groups.
+### Fixed five entries, in four groups.
 
 #### One measurement filed under the wrong stage
 
@@ -91,6 +91,99 @@ sample of early finishers understates it however busy the machine was. With
 the three long stages in, SignalP overshoots 5.2× and TMbed 5.5×. The guide
 now says to budget **five times** linear for those two and double for the rest,
 and shows the per-stage table it comes from.
+
+#### One program that could not be imported where it cannot serve
+
+**`console/console.py` did not import on Windows, and the report of it named
+half the reason.** A bare `import fcntl` at the top killed the module before a
+line of it ran, so on a Windows checkout every test that asks for the console
+errored on the import — readers and renderers included, which touch no socket
+and take no lock. Guarding that import, which is what the report proposed,
+would have moved the failure down the file and not removed it:
+`class ConsoleServer(..., socketserver.UnixStreamServer)` is evaluated at
+import too, and the standard library defines that class only where `socket`
+has `AF_UNIX`. Behind those, `open_regular()` — the open under every reader —
+dereferenced `os.O_NONBLOCK`, which is not an attribute of `os` everywhere
+either.
+
+The file imports there now, and what it does next is refuse. `fcntl` is
+imported under `except ImportError`, the server's base is looked up rather than
+named, and the read open takes its flags by `getattr` — `O_NONBLOCK`, and
+`O_BINARY` with it, which a bare `os.open()` does not add on Windows and
+without which the log tail's byte offsets would be counted through a text-mode
+descriptor. Serving is another matter and there is no fallback for it:
+`why_not_servable()` asks the interpreter for each name the serving side
+dereferences, and where one is missing `main()`, `serve()` and
+`ConsoleServer.__init__` each refuse, naming the names and what each is for,
+before the engine is forked and before a lock file or a runtime directory
+exists. There is no TCP port in its place, by decision.
+
+Nobody has run this on Windows, and the tests do not pretend otherwise:
+`test_the_console_imports_where_fcntl_and_unix_sockets_do_not_exist` and the
+tests beside it take the names away from a child interpreter on POSIX and
+import the console in it. That shows the module body, the readers and the
+refusal work without the names; it does not show what a Windows kernel, a CRT
+or `os.path` there does, and which names Windows lacks is transcribed from
+CPython's documentation.
+`test_no_reader_and_no_import_touches_a_name_windows_does_not_have` classifies
+every standard-library name the file dereferences, so a new one cannot arrive
+unclassified, and the serving tests skip through the console's own
+`why_not_servable()` rather than through `os.name`, so the suite and the
+program cannot disagree about where serving is possible.
+
+#### One warning that could not fire in the case it was written for
+
+**The console decided whether the engine it asked was the build behind a
+directory by comparing version strings, and a version string does not name a
+build.** `render_vitals()` set `_run.version` against the `metaannot_version`
+in `describe --json` and printed a sentence when they differed. This
+repository holds its own instance of what that misses: the `v0.7.2` tag and
+the commit that added the digest both report `0.7.2`. A directory written by
+the first and watched through the second compared equal, so the page said
+nothing — in exactly the case the sentence exists for.
+
+The comparison is on the digest now. `build_view()` sets `_run.source_sha256`
+against the `metaannot_source` that the startup `describe --json` carried, and
+the page prints the short form of each beside the version it belongs to: the
+run's in the header, the engine's in the top bar and in the startup banner,
+abbreviated as the engine's own `starting (source …)` line is.
+`/api/project` carries the verdict as `build`, so a second front end does not
+have to redo it, and `/api/contract` carries the whole digest.
+
+What the sentences claim was cut down to what a digest can show. A differing
+digest says the files differ. It does not say which is newer — the sentence
+this replaces called the table "the newer one's idea of the pipeline", of a
+table that is the `--metaannot` engine's idea whichever is newer, in a program
+that orders nothing — and it does not say the stage list changed. An equal
+digest says nothing on the page, except under a version string that disagrees,
+which one file cannot produce and which is therefore reported rather than
+trusted. And no sentence says a *directory* was written by a build any more:
+`_run` belongs to the last run to claim it, and the stage records an earlier
+run left there carry no digest.
+
+Absent is not a mismatch. A record from before the digest, an engine from
+before it, the engine's own `"unknown"`, and anything else that is not a whole
+sha256 in lower-case hex — a null, a number, upper case, a trailing newline —
+are never compared as digests, and nothing is tidied first, because a tidied
+value is in neither file. Those cases fall back to the version strings and SAY
+that they did: a difference is still a warning, and agreement is one muted
+line, because a silent page over agreeing version strings is the original
+defect again. That muted line is all the pair above gets, and all any
+directory written before the digest will ever get: the tag recorded no digest,
+so there is nothing for the new comparison to fire on. What it can settle is a
+pair of builds that both record one.
+
+None of it is an alarm, a write or an import. `vitals_alert()` does not read
+the verdict; the new code opens no file; and the engine's digest reaches the
+console only through `describe --json`. The console does not hash the file at
+`--metaannot`, and it reads that document once, so an engine replaced under a
+running console is not noticed — the page goes on naming the build it asked.
+`test_the_build_digest_the_console_compares_is_the_one_the_engine_records`
+reads both keys from what the real engine emits, a real run's state file
+included, so a rename on either side fails it, and
+`test_no_build_sentence_claims_more_than_two_digests_can_show` reads every
+sentence the comparison can produce rather than the ones somebody thought to
+test. `CONSOLE_VERSION` goes to `0.1.3`.
 
 ## v0.7.2 — 2026-09-13
 

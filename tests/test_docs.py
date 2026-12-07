@@ -1187,6 +1187,94 @@ def test_the_console_version_is_documented_as_separate_from_the_tool_version(
         "the README states a CONSOLE_VERSION the console does not have"
 
 
+def test_the_readme_claims_no_more_for_the_build_comparison_than_the_console_makes(
+        console):
+    """symptom: the page called its stage table "the newer one's idea of the
+    pipeline" in a program that orders nothing, and said nothing at all when
+    two builds shared a version string. The README now describes the
+    comparison that replaced it, and a paragraph about what a check can and
+    cannot show is exactly the kind that drifts into claiming more - so each
+    sentence it spends on that is held here to what the console DOES.
+    """
+    section = _norm(_readme_console_section())
+    src = _text(CONSOLE_PY)
+    a, b = "a" * 64, "b" * 64
+
+    # the keys it names are the keys the console reads, in one place each
+    assert "`_run.source_sha256`" in section
+    assert "`metaannot_source`" in section
+    assert src.count('build_digest(run, "source_sha256")') == 1
+    assert src.count('build_digest(doc, "metaannot_source")') == 1
+
+    # a differing digest: two files differ, and nothing about order or stages
+    assert "not which is newer" in section
+    assert "not that the stage list changed" in section
+    differ = console.build_view({"version": "9.9.9", "source_sha256": a},
+                                "9.9.9", ("ok", b))
+    assert differ["digests"] == "different"
+    assert differ["text"].endswith(console.DIGEST_MEANS)
+    assert "they do not say which file is newer" in console.DIGEST_MEANS
+    assert "whether the stage list is one of the things that changed" \
+        in console.DIGEST_MEANS
+
+    # an equal one: silence, unless the version strings disagree across it
+    assert ("the page says nothing, unless the version strings disagree "
+            "across an equal digest") in section
+    same = console.build_view({"version": "9.9.9", "source_sha256": a},
+                              "9.9.9", ("ok", a))
+    assert same["digests"] == "same" and same["text"] is None
+    odd = console.build_view({"version": "9.9.8", "source_sha256": a},
+                             "9.9.9", ("ok", a))
+    assert odd["digests"] == "same" and odd["level"] == "warn"
+
+    # absent, or not a digest, is not a mismatch - and is not silence either
+    assert "Absent is not a mismatch." in section
+    assert "one muted line rather than nothing" in section
+    for run, engine in (
+            ({"version": "9.9.9"}, ("ok", b)),
+            ({"version": "9.9.9", "source_sha256": a}, ("absent", None)),
+            ({"version": "9.9.9", "source_sha256": "unknown"}, ("ok", b)),
+            ({"version": "9.9.9", "source_sha256": b.upper()}, ("ok", b))):
+        got = console.build_view(run, "9.9.9", engine)
+        assert (got["digests"], got["level"]) == ("uncompared", "note"), run
+        assert got["text"]
+
+    # it takes the engine's word for the engine's digest, once
+    assert "does not hash the file at `--metaannot` itself" in section
+    hashers = {fn.name for fn in ast.walk(ast.parse(src))
+               if isinstance(fn, ast.FunctionDef)
+               for n in ast.walk(fn)
+               if isinstance(n, ast.Name) and n.id == "hashlib"}
+    assert hashers == {"digest"}, \
+        "hashlib is used outside the change signature: %s" % sorted(hashers)
+    assert "read once, at startup" in section
+    assert src.count("Contract(run_describe(") == 1, \
+        "the contract is built in more than one place; the README says once"
+
+    # and the section on the run record no longer says nobody compares it
+    whole = _norm(_text(README))
+    assert "It is recorded and never compared" not in whole
+    assert "The engine records it and never compares it" in whole
+    assert "The one reader that does compare it is the console" in whole
+
+
+def test_the_changelog_in_flight_names_the_console_version_the_console_has():
+    """A release note that says the console's number moved, over a console
+    whose number did not - or the other way about - is a claim nothing held.
+    The README's copy of the number is pinned to the constant; this pins the
+    CHANGELOG's, in the section still being written. A section that does not
+    mention the number says nothing wrong about it and is passed over.
+    """
+    m = re.search(r'^CONSOLE_VERSION = "([^"]+)"', _text(CONSOLE_PY), re.M)
+    assert m, "console.py no longer declares a CONSOLE_VERSION"
+    section = _norm(_newest_section(_text(CHANGELOG)))
+    said = set(re.findall(
+        r"`CONSOLE_VERSION` (?:is|stays|goes to) `([^`]+)`", section))
+    assert said <= {m.group(1)}, (
+        f"the CHANGELOG section in flight gives CONSOLE_VERSION as "
+        f"{sorted(said)}; console.py says {m.group(1)!r}")
+
+
 def test_the_tutorial_says_what_a_fifo_really_does_to_a_run():
     """symptom, twice over, in the same paragraph.
 
@@ -2998,14 +3086,14 @@ COUNT_PROSE = {
                                 "stage in them",
                      _tied_dispatch_groups),
     "two entries": ("PROSE", "a group heading, counted by the group test"),
-    "three entries": ("DERIVED", "the Unreleased/Fixed entries",
+    "five entries": ("DERIVED", "the Unreleased/Fixed entries",
                     lambda ma: sum(n for _h, n
                                    in _unreleased_fixed_groups())),
     # NOT "six groups", which is also the TUTORIAL's sentence about a real
     # run's design. Two registry entries under one phrase is a silent
     # shadowing -- the later key wins and the earlier rule is never applied --
     # and it went unnoticed only because both counts happened to be six.
-    "two groups": ("DERIVED", "the Unreleased/Fixed groups",
+    "four groups": ("DERIVED", "the Unreleased/Fixed groups",
                    lambda ma: len(_unreleased_fixed_groups())),
     "2 attempts": ("DERIVED", "the opens of the pre-write state read",
                    lambda ma: ma.STATE_READ_TRIES),

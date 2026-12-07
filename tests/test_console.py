@@ -34,10 +34,17 @@ from conftest import METAANNOT_PY
 # ----------------------------------------------------------------------
 
 @pytest.fixture(scope="session")
-def contract(console):
+def describe_doc(console):
     """One describe --json for the whole file: it is a fork, not a fixture to
-    take lightly, and the console itself only runs it once."""
-    return console.Contract(console.run_describe(sys.executable, METAANNOT_PY))
+    take lightly, and the console itself only runs it once. The document and
+    not the Contract, so a test can hand Contract() the same document with one
+    key changed - which is what an older engine, or a broken one, sends."""
+    return console.run_describe(sys.executable, METAANNOT_PY)
+
+
+@pytest.fixture(scope="session")
+def contract(console, describe_doc):
+    return console.Contract(describe_doc)
 
 
 @pytest.fixture
@@ -1275,23 +1282,386 @@ def test_every_column_class_the_tables_use_has_a_width_rule(console, served):
         assert _re.search(r'\.%s\s*[,{]' % cls, css), cls
 
 
-def test_a_directory_written_by_another_engine_version_says_so(
+# ----------------------------------------------------------------------
+# which build the run record names, and which one the stage list is from
+# ----------------------------------------------------------------------
+
+# A digest in the only shape the engine writes, standing for some other build.
+# That it is not THIS engine's is asserted in own_digest(), not assumed.
+OTHER_BUILD = "0123456789abcdef" * 4
+# "Leave the key out", which None cannot mean here: null is one of the values
+# a state file can hold and one of the cases below.
+ABSENT = object()
+
+
+def built_by(contract, version=ABSENT, digest=ABSENT):
+    """A fresh running state whose record names this version and this digest.
+
+    ABSENT leaves the key out of the record altogether, which for the digest
+    is what every engine older than the key writes.
+    """
+    state = running_state(contract, age=5)
+    run = state[contract.run_key]
+    del run["version"]
+    if version is not ABSENT:
+        run["version"] = version
+    if digest is not ABSENT:
+        run["source_sha256"] = digest
+    return state
+
+
+def own_digest(contract):
+    kind, digest = contract.source
+    assert kind == "ok", "the engine under test reports no digest of its own"
+    assert digest != OTHER_BUILD
+    return digest
+
+
+def test_two_builds_that_share_a_version_string_are_told_apart_by_their_digests(
         console, results, contract):
-    """The console asks whatever --metaannot points at for the stage graph, and
-    that need not be the engine that made the directory it is looking at."""
-    state = running_state(contract)
-    state[contract.run_key]["version"] = "0.1.0-ancient"
-    results.state(state)
+    """The case the warning exists for, and the one it passed in silence.
+
+    The check compared `_run.version` with the engine's version and nothing
+    else, and a version names a release, not a build: the v0.7.2 tag and the
+    commit that added the digest both report 0.7.2. Whenever two builds share
+    a version string the strings compare equal, so the page said nothing in
+    exactly the case the sentence was written for. Here both builds record a
+    digest, which is the case the comparison can now settle.
+    """
+    ours = own_digest(contract)
+    results.state(built_by(contract, contract.version, OTHER_BUILD))
     v = view_of(console, results, contract, log=False)
+    build = v["build"]
+    assert (build["digests"], build["versions"], build["level"]) == \
+        ("different", "same", "warn")
+    short = console.DIGEST_SHORT
+    assert ("This run record names metaannot source %s." % OTHER_BUILD[:short]
+            in build["text"])
+    assert "an engine reporting source %s." % ours[:short] in build["text"]
+    assert ("Both give version %s, so the version string does not tell them "
+            "apart." % contract.version) in build["text"]
     html = console.render_project(v, contract)
-    assert "written by metaannot 0.1.0-ancient" in html
-    assert "the stage list below comes from metaannot %s" % contract.version \
-        in html
-    # and the matching case says nothing at all
-    state[contract.run_key]["version"] = contract.version
-    results.state(state)
+    assert console.esc(build["text"]) in html
+    # a difference found is not printed in the muted style a note gets
+    assert '<p class="small">%s</p>' % console.esc(build["text"]) in html
+
+
+def test_a_run_record_naming_the_engines_own_digest_says_nothing_about_builds(
+        console, results, contract):
+    """The matching case stays silent, and it is now a match OF something:
+    the record names the digest the engine reports, not merely its version."""
+    ours = own_digest(contract)
+    results.state(built_by(contract, contract.version, ours))
     v = view_of(console, results, contract, log=False)
-    assert "written by metaannot" not in console.render_project(v, contract)
+    assert v["build"]["digests"] == "same"
+    assert v["build"]["level"] is None and v["build"]["text"] is None
+    html = console.render_project(v, contract)
+    assert "This run record names" not in html
+    assert "version string" not in html
+    # The abbreviation is on the page twice and is the same token both times:
+    # beside the engine in the top bar, and beside the run in the header.
+    token = '(source <span title="%s">%s</span>)' % (
+        ours, ours[:console.DIGEST_SHORT])
+    assert html.count(token) == 2, html.count(token)
+
+
+def test_a_run_record_with_no_digest_is_not_called_a_different_build(
+        console, results, contract):
+    """Absent is not a mismatch. Every directory written before the engine
+    recorded a digest has none, and a warning on each of them would be a
+    warning about the age of the file rather than about anything in it."""
+    results.state(built_by(contract, contract.version))
+    v = view_of(console, results, contract, log=False)
+    build = v["build"]
+    assert build["run_source_kind"] == "absent"
+    assert build["digests"] == "uncompared"
+    assert build["level"] != "warn"
+    assert "differ" not in build["text"]
+    assert "This run record carries no source digest." in build["text"]
+    html = console.render_project(v, contract)
+    assert "metaannot %s (no source digest)" % contract.version in html
+
+
+def test_agreeing_version_strings_are_not_passed_off_as_the_same_build(
+        console, results, contract):
+    """The other half of the same case. Falling back to the version strings
+    is right; falling back to them IN SILENCE is the original defect again,
+    because a silent page reads as a match and equal version strings have
+    already been shown not to be one. So the page says which comparison it
+    was able to make, once, quietly."""
+    results.state(built_by(contract, contract.version))
+    v = view_of(console, results, contract, log=False)
+    build = v["build"]
+    assert (build["digests"], build["versions"], build["level"]) == \
+        ("uncompared", "same", "note")
+    assert ("That leaves the version strings, which agree (%s)"
+            % contract.version) in build["text"]
+    assert "does not show that the builds do" in build["text"]
+    html = console.render_project(v, contract)
+    assert ('<p class="small muted">%s</p>' % console.esc(build["text"])
+            in html), "a note is muted; it is not a warning"
+
+
+def test_a_run_record_from_another_version_is_named_without_ranking_the_two(
+        console, results, contract):
+    """What the version comparison could always see, it still sees - and it
+    no longer says which of the two is newer, which it never knew. The
+    sentence this replaces called the table "the newer one's idea of the
+    pipeline"; the table is the --metaannot engine's idea whichever of the two
+    is newer, and nothing in this console orders two builds."""
+    results.state(built_by(contract, "0.1.0-ancient"))
+    v = view_of(console, results, contract, log=False)
+    build = v["build"]
+    assert (build["digests"], build["versions"], build["level"]) == \
+        ("uncompared", "different", "warn")
+    assert ("The record names metaannot 0.1.0-ancient and the stage list "
+            "below comes from metaannot %s." % contract.version) \
+        in build["text"]
+    assert "which of them is newer is not something this console works out" \
+        in build["text"]
+    html = console.render_project(v, contract)
+    assert console.esc(build["text"]) in html
+    assert "newer one" not in html
+    assert "written by metaannot" not in html
+
+
+def test_an_equal_digest_under_a_different_version_is_reported_not_trusted(
+        console, results, contract):
+    """One file has one version string. A record that names this engine's own
+    digest and somebody else's version is not a match to stay silent about,
+    and it is not a difference between builds either: it is a pair of reports
+    that cannot both be as written, and the page says exactly that."""
+    ours = own_digest(contract)
+    results.state(built_by(contract, "0.1.0-ancient", ours))
+    build = view_of(console, results, contract, log=False)["build"]
+    assert (build["digests"], build["versions"], build["level"]) == \
+        ("same", "different", "warn")
+    assert "0.1.0-ancient against %s" % contract.version in build["text"]
+    assert "this console cannot say which is not" in build["text"]
+
+
+def test_two_digests_alike_in_their_abbreviation_are_printed_whole(
+        console, results, contract):
+    """The page abbreviates and never compares on the abbreviation. Two
+    digests that part company after it would otherwise put one token on the
+    page twice, under a sentence saying the two differ."""
+    ours = own_digest(contract)
+    short = console.DIGEST_SHORT
+    twin = ours[:short] + "".join("0" if c != "0" else "1"
+                                  for c in ours[short:])
+    results.state(built_by(contract, contract.version, twin))
+    build = view_of(console, results, contract, log=False)["build"]
+    assert build["digests"] == "different"
+    assert twin in build["text"] and ours in build["text"]
+
+
+# Every way the field can hold something that is not a digest. Each is a
+# function of the engine's OWN digest where it can be, so that a reader which
+# tidied the value up before comparing it would land on `same` - the silent
+# outcome - and fail here rather than merely landing on a different sentence.
+NOT_DIGESTS = [
+    ("the engine's word for a file it could not read", lambda d: "unknown"),
+    ("null", lambda d: None),
+    ("a number", lambda d: 7),
+    ("true", lambda d: True),
+    ("a list holding one", lambda d: [d]),
+    ("an object holding one", lambda d: {"sha256": d}),
+    ("an empty string", lambda d: ""),
+    ("upper case", lambda d: d.upper()),
+    ("a newline after it", lambda d: d + "\n"),
+    ("a space before it", lambda d: " " + d),
+    ("a character short", lambda d: d[:-1]),
+    ("a character long", lambda d: d + "0"),
+    ("its abbreviation alone", lambda d: d[:12]),
+    ("a digit that is not ASCII", lambda d: "０" + d[1:]),
+    ("the right length in the wrong alphabet", lambda d: "g" * len(d)),
+]
+
+
+@pytest.mark.parametrize("what,spoil", NOT_DIGESTS,
+                         ids=[w for w, _ in NOT_DIGESTS])
+def test_a_value_that_is_not_a_lower_case_sha256_is_never_compared_as_one(
+        console, results, contract, describe_doc, what, spoil):
+    """The state file is somebody else's JSON, and so is the describe document
+    a broken or foreign engine sends. Either side can hold anything, and the
+    one thing that may not happen is a comparison - and above all an EQUAL
+    comparison - made on a value the engine does not write."""
+    ours = own_digest(contract)
+    bad = spoil(ours)
+
+    # in the run record, against a sound engine
+    results.state(built_by(contract, contract.version, bad))
+    v = view_of(console, results, contract, log=False)
+    build = v["build"]
+    assert build["run_source_kind"] == "unusable", what
+    assert build["digests"] == "uncompared", what
+    assert build["level"] == "note", what
+    assert "This run record gives its source digest as " in build["text"]
+    assert "not a sha256 in lower-case hex" in build["text"]
+    html = console.render_project(v, contract)
+    assert "metaannot %s (source digest not usable)" % contract.version in html
+    # the only abbreviation on the page is the engine's own, in the top bar
+    assert html.count("(source <span title=") == 1, what
+
+    # and from the engine, against a sound run record
+    broken = console.Contract(dict(describe_doc, metaannot_source=bad))
+    assert broken.source[0] == "unusable", what
+    assert broken.facts()["metaannot_source"] is None
+    results.state(built_by(broken, broken.version, ours))
+    project = console.Project(0, results.path, broken)
+    v = console.project_view(project, sys.executable, METAANNOT_PY, log=False)
+    assert v["build"]["digests"] == "uncompared", what
+    assert v["build"]["engine_source_kind"] == "unusable", what
+    assert ("The engine behind the stage list below reports its source digest "
+            "as ") in v["build"]["text"]
+    html = console.render_project(v, broken)
+    assert "engine %s (source digest not usable)" % broken.version in html
+
+
+def test_an_engine_older_than_the_digest_is_watched_on_its_version_alone(
+        console, results, describe_doc):
+    """`metaannot_source` is an addition to `describe --json`, so an engine
+    from before it sends a document without the key and has to keep working:
+    the console says the engine reports no digest, compares what is left, and
+    does not treat the run record's digest as a difference from nothing."""
+    older = console.Contract({k: v for k, v in describe_doc.items()
+                              if k != "metaannot_source"})
+    assert older.source == ("absent", None)
+    assert older.facts()["metaannot_source"] is None
+    results.state(built_by(older, older.version, OTHER_BUILD))
+    project = console.Project(0, results.path, older)
+    v = console.project_view(project, sys.executable, METAANNOT_PY, log=False)
+    build = v["build"]
+    assert (build["digests"], build["versions"], build["level"]) == \
+        ("uncompared", "same", "note")
+    assert ("The engine behind the stage list below reports no source digest."
+            in build["text"])
+    html = console.render_project(v, older)
+    assert "engine %s (no source digest)" % older.version in html
+    # the run record's own digest is still shown; it is only not compared
+    assert "(source <span title=\"%s\">" % OTHER_BUILD in html
+
+
+def every_build_outcome(console, contract):
+    """build_view() over every combination the cases above are drawn from."""
+    ours = own_digest(contract)
+    digests = [ABSENT, ours, OTHER_BUILD] + [f(ours) for _, f in NOT_DIGESTS]
+    engines = [("ok", ours), ("absent", None),
+               console.build_digest({"k": "unknown"}, "k")]
+    versions = [ABSENT, contract.version, "0.1.0-ancient", "", 7]
+    for digest in digests:
+        for version in versions:
+            run = built_by(contract, version, digest)[contract.run_key]
+            for engine in engines:
+                yield run, engine, console.build_view(run, contract.version,
+                                                      engine)
+
+
+def test_no_build_sentence_claims_more_than_two_digests_can_show(console,
+                                                                contract):
+    """A differing digest says two files differ. It does not say which is
+    newer, and it does not say the stage list differs; an equal one says the
+    same file and nothing about the Python, the tools or the databases under
+    it. Every sentence the comparison can produce is read against that here,
+    rather than the handful somebody thought to write a test for.
+    """
+    ours = own_digest(contract)
+    claims = ("newer one", "older one", "is newer than", "is older than",
+              "out of date", "upgrade", "written by metaannot",
+              "this directory was written", "the same build", "identical",
+              "the stage list differs", "the stage list has changed",
+              "a different pipeline")
+    seen = set()
+    for run, engine, build in every_build_outcome(console, contract):
+        assert build["digests"] in console.BUILD_DIGESTS
+        assert build["versions"] in console.BUILD_VERSIONS
+        assert build["level"] in (None, "warn", "note")
+        assert (build["text"] is None) == (build["level"] is None)
+        seen.add((build["digests"], build["versions"], build["level"]))
+        # `same` and `different` are conclusions about two DIGESTS. Neither
+        # may be reached with anything else on either side.
+        both = (build["run_source_kind"] == "ok" and engine[0] == "ok")
+        assert (build["digests"] != "uncompared") == both, (run, engine)
+        if both:
+            want = "same" if run["source_sha256"] == engine[1] else "different"
+            assert build["digests"] == want
+        text = (build["text"] or "").lower()
+        for claim in claims + FORBIDDEN:
+            assert claim not in text, (claim, build["text"])
+        if build["digests"] == "different":
+            assert "they do not say which file is newer" in text
+            assert ("whether the stage list is one of the things that "
+                    "changed") in text
+    # every outcome there is was actually produced, so none went unread
+    assert seen == {
+        ("same", "same", None), ("same", "unnamed", None),
+        ("same", "different", "warn"),
+        ("different", "same", "warn"), ("different", "different", "warn"),
+        ("different", "unnamed", "warn"),
+        ("uncompared", "same", "note"), ("uncompared", "unnamed", "note"),
+        ("uncompared", "different", "warn")}, seen
+
+
+def test_a_build_difference_is_not_an_alarm_about_the_run(console, results,
+                                                         contract):
+    """Which build made a directory says nothing about whether the run in it
+    is working. A different digest must not pin the poll at its floor or
+    colour the pinned block: that channel is for a failed stage, a state file
+    that will not parse and a heartbeat gone quiet, and it stays theirs."""
+    results.state(built_by(contract, contract.version, OTHER_BUILD))
+    v = view_of(console, results, contract, log=False)
+    assert v["build"]["level"] == "warn"
+    assert console.vitals_alert(v) is False
+    frag = console.render_project_body(console.decorate(v, contract))
+    assert 'data-alert="0"' in frag
+    pinned, below = frag.split('<div class="panel vitals-more">', 1)
+    assert console.esc(v["build"]["text"]) in below
+    assert "source" not in pinned, "the build line is in the pinned block"
+
+
+def test_a_digest_field_full_of_markup_does_not_become_the_page(console,
+                                                               results,
+                                                               contract):
+    """Bounded and escaped like every other string out of a watched file."""
+    bad = "<img src=x onerror=alert(1)>" + "z" * (4 * 1024 * 1024)
+    results.state(built_by(contract, contract.version, bad))
+    v = view_of(console, results, contract, log=False)
+    frag = console.render_project_body(console.decorate(v, contract))
+    assert len(frag) < 100 * 1024, len(frag)
+    assert "<img" not in frag and "z" * 1000 not in frag
+    assert len(v["build"]["run_source"]) < 200
+
+
+@pytest.mark.usefixtures("serving")
+def test_the_startup_banner_names_the_build_the_console_asked(console,
+                                                              contract):
+    """The banner is where the engine's path and its version are printed side
+    by side, so it is where an operator checks which metaannot.py the console
+    was pointed at - and the version alone does not answer that."""
+    import io
+    con = console.Console(contract, [], sys.executable, METAANNOT_PY)
+    out = io.StringIO()
+    console.banner(con, "/tmp/x.sock", out)
+    assert ("metaannot %s (source %s), describe schema"
+            % (contract.version, own_digest(contract)[:console.DIGEST_SHORT])
+            in out.getvalue())
+
+
+def test_the_api_carries_the_build_verdict_the_page_prints(served, console,
+                                                           contract):
+    """One place decides it and two display it. The comparison used to live
+    in the HTML renderer, so /api/project returned the run record and left
+    every other reader to redo the comparison - which is how a second front
+    end comes to compare the version strings again."""
+    _, _, body = get(served, "/api/project?p=0")
+    build = json.loads(body)["build"]
+    # the served fixture's record: another version, and no digest
+    assert (build["digests"], build["versions"], build["level"]) == \
+        ("uncompared", "different", "warn")
+    _, _, page = get(served, "/p/0")
+    assert console.esc(build["text"]) in page.decode("utf-8")
+    _, _, body = get(served, "/api/contract")
+    assert json.loads(body)["metaannot_source"] == own_digest(contract)
 
 
 def test_a_refused_connection_does_not_hand_out_a_slot(console, contract,

@@ -17,6 +17,7 @@ Three things it asserts that no other test can:
    literals. `.metaannot_state.json` appears nowhere in the console's source.
 """
 import ast
+import hashlib
 import http.client
 import io
 import json
@@ -131,9 +132,9 @@ def test_describe_json_is_on_stdout_and_creates_nothing(tmp_path):
 
 def test_the_keys_the_console_reads_are_all_present():
     doc = describe()
-    for key in ("describe_version", "metaannot_version", "signature_version",
-                "generated", "host", "config", "default_config", "paths",
-                "run_key", "stage_names", "stages"):
+    for key in ("describe_version", "metaannot_version", "metaannot_source",
+                "signature_version", "generated", "host", "config",
+                "default_config", "paths", "run_key", "stage_names", "stages"):
         assert key in doc, key
     for key in ("results_dir", "state", "log", "lock", "effective_config"):
         assert key in doc["paths"], key
@@ -221,15 +222,84 @@ def test_the_run_key_and_run_record_are_what_the_console_reads(console, ran):
         state = json.load(fh)
     assert contract.run_key in state
     run = state[contract.run_key]
-    for field in ("run_id", "version", "config_path", "argv", "host", "pid",
-                  "started", "last_seen", "last_seen_epoch", "heartbeat_s",
-                  "finished", "final_status"):
+    for field in ("run_id", "version", "source_sha256", "config_path", "argv",
+                  "host", "pid", "started", "last_seen", "last_seen_epoch",
+                  "heartbeat_s", "finished", "final_status"):
         assert field in run, field
     assert isinstance(run["last_seen_epoch"], float)
     assert isinstance(run["heartbeat_s"], (int, float))
     assert run["final_status"] in ("running", "ok", "failed", "interrupted")
     # The run key is not a stage, and the console must never render it as one.
     assert contract.run_key not in contract.stage_names
+
+
+def test_the_build_digest_the_console_compares_is_the_one_the_engine_records(
+        console, ran):
+    """Both halves of the comparison, read from what the REAL engine emits.
+
+    `describe --json` on one side, the state file a real run wrote on the
+    other, and each handed to the console's own readers. The run and the
+    describe are the same metaannot.py here, so the console has to conclude
+    `same` - and it can only get there by reading the key the engine writes,
+    on both sides, in the shape the engine writes it. Rename either key in
+    either program and that side reads as absent, the outcome becomes
+    `uncompared`, and this fails; so does an engine that starts writing the
+    digest in a form the console's reader turns away.
+    """
+    with open(METAANNOT_PY, "rb") as fh:
+        want = hashlib.sha256(fh.read()).hexdigest()
+    doc = describe()
+    contract = console.Contract(doc)
+    assert doc["metaannot_source"] == want
+    assert contract.source == ("ok", want)
+    assert contract.facts()["metaannot_source"] == want
+
+    with open(os.path.join(ran, contract.state_name)) as fh:
+        run = json.load(fh)[contract.run_key]
+    assert run["source_sha256"] == want
+    assert console.build_digest(run, "source_sha256") == ("ok", want)
+
+    # and end to end, through the same call the page makes
+    project = console.Project(0, ran, contract)
+    build = console.project_view(project, sys.executable, METAANNOT_PY,
+                                 log=False)["build"]
+    assert (build["digests"], build["versions"], build["text"]) == \
+        ("same", "same", None), build
+
+
+def test_the_abbreviation_on_the_page_is_the_one_in_the_engines_own_banner(
+        console, ma, ran):
+    """The header prints the front of the digest and so does the first line
+    of the log, and they are worth printing only if they are the same token:
+    the one on the page is then the one to search the log for. The console
+    cannot ask the engine how long its abbreviation is - `describe --json`
+    publishes the digest and not that length, and the console does not import
+    the engine - so the length is a literal in each file and this is what
+    holds the two together, against the line a real run wrote."""
+    contract = console.Contract(describe())
+    with open(os.path.join(ran, contract.state_name)) as fh:
+        run = json.load(fh)[contract.run_key]
+    label = console.digest_label(console.build_digest(run, "source_sha256"))
+    assert label == "source " + run["source_sha256"][:console.DIGEST_SHORT]
+    with open(os.path.join(ran, contract.log_name), encoding="utf-8") as fh:
+        log = fh.read()
+    assert "metaannot %s starting (%s)" % (run["version"], label) in log
+    assert console.DIGEST_SHORT == ma.SOURCE_DIGEST_SHORT
+
+
+def test_the_engines_word_for_a_source_it_could_not_read_is_never_a_digest(
+        console, ma, tmp_path, monkeypatch):
+    """`source_digest()` answers with a word, and deliberately not with
+    something hash-shaped, when it cannot read its own file. The console has
+    to keep that distinction rather than undo it: the word is not a digest to
+    compare, and it is not the absence of the key either, which means only
+    that the record is older than the key."""
+    monkeypatch.setattr(ma, "_SOURCE_DIGEST", None)
+    monkeypatch.setattr(ma, "__file__", str(tmp_path / "not-here.py"))
+    word = ma.source_digest()
+    assert console.build_digest({"source_sha256": word}, "source_sha256") == \
+        ("unusable", repr(word))
+    assert console.build_digest({}, "source_sha256") == ("absent", None)
 
 
 def test_the_stage_record_shapes_are_what_the_table_renders(console, ran):

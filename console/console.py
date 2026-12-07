@@ -77,6 +77,23 @@ except ImportError:                                # Windows
 
 CONSOLE_VERSION = "0.1.3"
 
+# How much of a build digest the page prints, and it is only ever PRINTED at
+# this length: every comparison below is on the whole digest. The engine's log
+# banner abbreviates the same digest the same way - `metaannot <version>
+# starting (source <the first twelve hex>)` - and matching it is the point,
+# because the token in this page's header is then the token in the log under
+# it. A literal here, because `describe --json` publishes the digest and not
+# the length of its abbreviation, and this file does not import the engine to
+# ask; tests/test_console_contract.py holds the two together against the
+# banner a real run writes.
+DIGEST_SHORT = 12
+
+# The one shape a build digest has: hashlib's hexdigest of a sha256, which is
+# lower-case hex and nothing else. fullmatch, not match: `$` would let a
+# trailing newline through. [0-9a-f] rather than \d and a flag, because \d
+# matches every Unicode digit and a digest is ASCII.
+DIGEST_RE = re.compile(r"[0-9a-f]{64}")
+
 # The log tail is read by seeking to (size - window), never by reading the file:
 # these logs run for days and reach hundreds of megabytes. 256 KB is far more
 # than the 200 lines that are actually displayed, and bounds every read in the
@@ -274,6 +291,16 @@ class Contract:
             })
         self.stage_names = [s["name"] for s in self.stages]
         self.version = doc.get("metaannot_version", "?")
+        # The build behind that version, as (kind, value) - see
+        # build_digest(). Taken from the SAME document as `stages` above, and
+        # that is what the comparison on the project page rests on: it is the
+        # digest the process that supplied this stage list reported for
+        # itself. This console does not hash the file at --metaannot. That
+        # would be a second reading of a path that can be replaced under a
+        # running console, taken at a different moment from the stage list,
+        # and it would be this file knowing something about the engine that
+        # the engine did not tell it.
+        self.source = build_digest(doc, "metaannot_source")
         self.describe_version = doc.get("describe_version")
         self.signature_version = doc.get("signature_version")
         self.host = doc.get("host", "")
@@ -292,6 +319,11 @@ class Contract:
         """The subset the page shows, and /api/contract returns."""
         return {
             "metaannot_version": self.version,
+            # The whole digest or null, never the abbreviation and never a
+            # value that failed build_digest(): a machine reading this is
+            # verifying a file against it.
+            "metaannot_source": (self.source[1] if self.source[0] == "ok"
+                                 else None),
             "describe_version": self.describe_version,
             "signature_version": self.signature_version,
             "engine_host": self.host,
@@ -943,6 +975,193 @@ def valid_pid(pid):
     if isinstance(pid, int) and 0 < pid < 2 ** 31:
         return pid
     return None
+
+
+def build_digest(holder, key):
+    """A build digest out of somebody else's JSON, as (kind, value).
+
+    `ok`        value is the digest: a str of lower-case hex, sha256 long -
+                the only shape the engine's own hexdigest has.
+    `absent`    the key is not there, and value is None. That is the ordinary
+                state of a run record, or a `describe --json`, from an engine
+                that predates the key. It is NOT a mismatch.
+    `unusable`  the key is there and holds anything else: the engine's own
+                "unknown" for a file it could not read, a null, a number, a
+                list, a digest in upper case, one with a space after it, one a
+                character short. value is what was found, as bounded text.
+                Never an error: this page is about a run, and a record that
+                names its build badly is still a record of a run.
+
+    NOTHING IS NORMALISED. Stripping the space or lowering the case would let
+    the page print, and then call equal or different, a string that is in
+    neither file - and the engine writes exactly one shape, so anything else
+    did not come from it as written. It is reported as found instead.
+
+    This validates a SHAPE. It cannot authenticate a state file, and nothing
+    downstream may read `ok` as "the engine wrote this".
+    """
+    if not isinstance(holder, dict) or key not in holder:
+        return "absent", None
+    val = holder[key]
+    if isinstance(val, str) and DIGEST_RE.fullmatch(val):
+        return "ok", val
+    # 80 and not the 40 used elsewhere for a stray value: a string that is
+    # ALMOST a digest - the right hex in upper case, or with a newline after
+    # it - is then shown whole, flaw included, and repr() is what makes a
+    # trailing newline visible at all.
+    return "unusable", clip(repr(val), 80)
+
+
+def digest_label(source):
+    """The few words that stand beside a version wherever one is printed."""
+    kind, val = source
+    if kind == "ok":
+        return "source %s" % val[:DIGEST_SHORT]
+    if kind == "absent":
+        return "no source digest"
+    return "source digest not usable"
+
+
+# What build_view() can conclude, as two closed vocabularies. `digests` is the
+# sound half and `versions` is the half this page had on its own until the
+# engine began recording a digest; neither has a value meaning "newer".
+BUILD_DIGESTS = ("same", "different", "uncompared")
+BUILD_VERSIONS = ("same", "different", "unnamed")
+
+NOT_A_DIGEST = ("which is not a sha256 in lower-case hex, so it is not "
+                "compared with anything")
+DIGEST_MEANS = ("Two digests that differ mean two files that differ, and that "
+                "is all they mean: they do not say which file is newer, or "
+                "whether the stage list is one of the things that changed.")
+
+
+def build_view(run, engine_version, engine_source):
+    """Whether this run record and the engine behind the stage list name the
+    same build. Decided once, here, as data; render_vitals only prints it.
+
+    The console asks whatever --metaannot points at for the stage graph, and
+    that need not be the engine that made the directory. This used to compare
+    the two VERSION strings and nothing else, and a version names a release,
+    not a build: the v0.7.2 tag and the commit that added the digest both
+    report 0.7.2, so a directory written by the first and watched through the
+    second compared equal and the page said nothing - in exactly the case the
+    sentence was for. The engine now reports the sha256 of its own file on
+    both sides, and that is what is compared wherever both sides have one.
+
+    WHAT EACH OUTCOME MAY SAY, because every sentence below is held to it:
+
+    * digests DIFFERENT - the two files are not the same bytes. Not which is
+      newer: nothing here orders two builds, and the sentence this replaces
+      said "the newer one's idea of the pipeline" about a table that is the
+      --metaannot engine's idea whichever of the two is newer. Not that the
+      stage list differs: a build that changed one log message has a new
+      digest and the same stages.
+    * digests SAME - the run record names the digest the engine reports. The
+      same file, then, as far as both reports go; not the same Python, tools,
+      databases or config, none of which is in a digest of one source file.
+      Said by saying nothing, as the matching case always has been - unless
+      the version strings disagree across an equal digest, which one file
+      cannot do, and then THAT is said.
+    * digests UNCOMPARED - one side has no usable digest, so only the version
+      strings are left. Absent is not a mismatch and raises no warning; but
+      agreeing version strings are not a match either - that is the defect -
+      so the page says the comparison was the weak one instead of passing in
+      silence again. The pair above is this case: the tag wrote no digest, so
+      what that directory gets is this note and never the digest sentence.
+
+    The run record is `_run`: the LAST run to claim the directory. Stage
+    records left by earlier runs carry no digest at all, so no sentence here
+    says a DIRECTORY was written by a build - only what this record names.
+
+    `level` is "warn" for a difference found, "note" for a comparison that
+    could not be made on digests and found nothing on versions, None for
+    nothing to say. No outcome is an alert: vitals_alert() does not read this.
+    """
+    if not run:
+        return None
+    mine = build_digest(run, "source_sha256")
+    theirs = engine_source
+    raw = run.get("version")
+    versions = ("unnamed" if not raw else
+                "same" if raw == engine_version else "different")
+    rv, ev = clip(raw, 40), clip(engine_version, 40)
+    out = {"digests": "uncompared", "versions": versions, "level": None,
+           "text": None, "run_source_kind": mine[0], "run_source": mine[1],
+           "engine_source_kind": theirs[0], "engine_source": theirs[1]}
+    behind = "The stage list below comes from an engine reporting"
+    if mine[0] == "ok" and theirs[0] == "ok":
+        a, b = mine[1][:DIGEST_SHORT], theirs[1][:DIGEST_SHORT]
+        if mine[1] == theirs[1]:
+            out["digests"] = "same"
+            if versions == "different":
+                out["level"] = "warn"
+                out["text"] = (
+                    "This run record names the source digest that the engine "
+                    "behind the stage list below reports (%s), and a different "
+                    "version: %s against %s. One file has one version string, "
+                    "so these cannot all be right, and this console cannot say "
+                    "which is not." % (a, rv, ev))
+            return out
+        if a == b:
+            # Two digests that part company after the abbreviation. Printing
+            # the short form would put one token on the page twice under a
+            # sentence saying they differ.
+            a, b = mine[1], theirs[1]
+        out["digests"], out["level"] = "different", "warn"
+        if versions == "same":
+            out["text"] = (
+                "This run record names metaannot source %s. %s source %s. "
+                "Both give version %s, so the version string does not tell "
+                "them apart. %s" % (a, behind, b, rv, DIGEST_MEANS))
+        elif versions == "different":
+            out["text"] = (
+                "This run record names metaannot %s (source %s). %s metaannot "
+                "%s (source %s). Where the two differ, the table below is that "
+                "engine's idea of the pipeline and not necessarily the one "
+                "that ran. %s" % (rv, a, behind, ev, b, DIGEST_MEANS))
+        else:
+            out["text"] = (
+                "This run record names metaannot source %s and no version. %s "
+                "metaannot %s (source %s). %s"
+                % (a, behind, ev, b, DIGEST_MEANS))
+        return out
+    why = []
+    if mine[0] == "ok":
+        why.append("This run record names metaannot source %s."
+                   % mine[1][:DIGEST_SHORT])
+    elif mine[0] == "absent":
+        why.append("This run record carries no source digest. Every record "
+                   "written before the engine began recording one looks like "
+                   "this.")
+    else:
+        why.append("This run record gives its source digest as %s, %s."
+                   % (mine[1], NOT_A_DIGEST))
+    if theirs[0] == "absent":
+        why.append("The engine behind the stage list below reports no source "
+                   "digest.")
+    elif theirs[0] == "unusable":
+        why.append("The engine behind the stage list below reports its source "
+                   "digest as %s, %s." % (theirs[1], NOT_A_DIGEST))
+    if versions == "different":
+        out["level"] = "warn"
+        why.append(
+            "The record names metaannot %s and the stage list below comes "
+            "from metaannot %s. Where the two differ, the table below is the "
+            "second one's idea of the pipeline and not necessarily the one "
+            "that ran; which of them is newer is not something this console "
+            "works out." % (rv, ev))
+    elif versions == "same":
+        out["level"] = "note"
+        why.append(
+            "That leaves the version strings, which agree (%s) — and one "
+            "version string can cover more than one build, so their agreeing "
+            "does not show that the builds do." % rv)
+    else:
+        out["level"] = "note"
+        why.append("The record names no version either, so nothing here ties "
+                   "it to the engine behind the stage list below.")
+    out["text"] = " ".join(why)
+    return out
 
 
 def run_is_over(run):
@@ -1907,6 +2126,8 @@ def project_view(project, python, script, with_outputs=True, log=True):
         "log_size": log_stat.st_size if log_stat else None,
         "log_why": log_why,
         "run": run,
+        "build": build_view(run, project.contract.version,
+                            project.contract.source),
         "cfg_run_known": isinstance(cfg_run, dict),
         "cfg_note": cfg_note,
         "rows": rows,
@@ -2599,13 +2820,29 @@ def page(title, body):
         '<script src="/app.js"></script></body></html>' % (esc(title), body))
 
 
+def digest_html(source):
+    """digest_label() in parentheses, with the whole digest one hover away.
+
+    The abbreviation is for reading and the title is for checking: `shasum -a
+    256 metaannot.py` prints the whole thing, and a page that showed only the
+    front of it would leave the reader comparing by prefix, which is the one
+    comparison this file never makes itself.
+    """
+    kind, val = source
+    if kind == "ok":
+        return ('(source <span title="%s">%s</span>)'
+                % (esc(val), esc(val[:DIGEST_SHORT])))
+    return "(%s)" % esc(digest_label(source))
+
+
 def top_bar(contract, extra=""):
     return (
         '<header class="top"><h1>metaannot console</h1>'
         '<span class="ro">read-only</span>'
-        '<span class="muted small">console %s · engine %s · describe schema %s '
-        '· signatures v%s</span>%s</header>'
+        '<span class="muted small">console %s · engine %s %s · describe '
+        'schema %s · signatures v%s</span>%s</header>'
         % (esc(CONSOLE_VERSION), esc(contract.version),
+           digest_html(contract.source),
            esc(contract.describe_version), esc(contract.signature_version),
            extra))
 
@@ -2974,21 +3211,29 @@ def render_vitals(v):
     now = time.time()
     head = ""
     if run:
-        head = ('<p class="small muted mono">run %s · metaannot %s · pid %s on '
-                '%s · started %s</p>'
+        # `build` is decided in project_view(), by build_view(), so the page
+        # and /api/project cannot disagree about it. A view built by hand
+        # without one prints the version alone and says nothing.
+        build = v.get("build") or {}
+        head = ('<p class="small muted mono">run %s · metaannot %s%s · pid %s '
+                'on %s · started %s</p>'
                 % (esc(run.get("run_id")), esc(run.get("version")),
+                   " " + digest_html((build["run_source_kind"],
+                                      build["run_source"]))
+                   if build else "",
                    esc(run.get("pid")), esc(run.get("host")),
                    esc(run.get("started"))))
         # The console asks whatever --metaannot points at for the stage graph,
         # and that need not be the engine that made this directory. Where the
         # two disagree, the table below may be describing a different pipeline
         # from the one that ran, and only the reader can judge how much.
-        if run.get("version") and run["version"] != v.get("engine_version"):
-            head += ('<p class="small">This directory was written by metaannot '
-                     '%s, and the stage list below comes from metaannot %s. '
-                     'Where the two differ, this table is the newer one\'s '
-                     'idea of the pipeline.</p>'
-                     % (esc(run["version"]), esc(v.get("engine_version"))))
+        # Muted when it is a note: a comparison that could not be made on
+        # digests and found nothing on versions is worth one quiet line and
+        # is not a warning.
+        if build.get("text"):
+            head += ('<p class="small%s">%s</p>'
+                     % (" muted" if build["level"] == "note" else "",
+                        esc(build["text"])))
         # The design's central premise is that the console runs on the host
         # that writes the directory, and nothing was said when it did not.
         # `describe --json` reports this machine's host, so this is free.
@@ -3858,8 +4103,9 @@ def banner(console, sock_path, out=sys.stdout):
         "directory." % CONSOLE_VERSION,
         "  socket    %s   (mode 0700, uid %d)" % (sock_path, uid),
         "  engine    %s %s" % (console.python, console.script),
-        "            metaannot %s, describe schema %s, signatures v%s"
-        % (console.contract.version, console.contract.describe_version,
+        "            metaannot %s (%s), describe schema %s, signatures v%s"
+        % (console.contract.version, digest_label(console.contract.source),
+           console.contract.describe_version,
            console.contract.signature_version),
     ]
     if console.projects:
