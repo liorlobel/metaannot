@@ -1085,7 +1085,7 @@ three stages at a time:
 | `pfam` | 0.45 h | **7.2 h** | 16× |
 | `kofam` | 0.49 h | **14.3 h** | 29× |
 | `signalp` | 0.93 h | **57.9 h** | **62×** |
-| `tmbed` | 0.87 h | **57.0 h** | **66×** |
+| `tmbed` | 0.87 h | **57.0 h** | **65×** |
 | `interpro` | 2.84 h | **56.8 h** | 20× |
 | `foldseek` | 57 s | 28 s | 0.5× |
 | `esmfold` | 1.6 h for 1,805 models under 478 aa | 1,075 s for 538 models | — |
@@ -1095,10 +1095,10 @@ three stages at a time:
 **Those long cells used to read *still running*, and what they say now
 changes the advice below.** That run was in its 31st hour when this table was
 first written; the guess recorded here at the time was that SignalP was 58%
-through and so "on the order of 53 h". It finished at 57.9 h. TMbed, which had
+through and so "on the order of 53 h". It took 57.9 h. TMbed, which had
 written **nothing at all** in 30.7 h — which is what that tool does, see
-`tmbed_chunk_residues` below — finished at 57.0 h having emitted its entire
-output at the end.
+`tmbed_chunk_residues` below — took 57.0 h and emitted its entire output at
+the end.
 
 These are read off that run's `.metaannot_state.json`, and so should yours be:
 every stage records its own `seconds` there. That is not a stylistic
@@ -1111,15 +1111,17 @@ almost an hour, and the 205,200 s both cells held is a number no stage took.
 
 ### The thing that surprises people: it is not linear
 
-The protein count went up **11.9×**. The stages that finished went up
-**14–30×**, and the spread between them is as informative as the numbers.
+The protein count went up **11.9×**. Every ratio in that table except
+MMseqs2's and Foldseek's is larger than that — **14–65×** — and the spread
+between them is as informative as the numbers.
 
 The reason is contention, not size. At 38k every stage finishes quickly, so
-three-at-a-time rarely means three long stages overlapping. At 455k every long
-stage runs concurrently with every other long stage for its entire life, and
-they share 22 cores. SignalP measured **11.4 sequences/s** with the machine
-mostly to itself and **2.0–3.2 sequences/s** with tmbed and KOfam alongside —
-the same work, three to five times slower.
+three-at-a-time rarely means three long stages overlapping. At 455k SignalP
+and TMbed ran side by side for 57 h, pfam, ncbifam and kofam each ran
+essentially their whole lives beside both, and they share 22 cores. SignalP
+measured **11.4 sequences/s** with the machine mostly to itself and
+**2.0–3.2 sequences/s** with tmbed and KOfam alongside — the same work, three
+to five times slower.
 
 So: **scale by observed contention, not by protein count.** This guide used to
 finish that thought by saying the overshoot against a linear estimate ran
@@ -1133,9 +1135,9 @@ linear 11.9×:
 |---|---|---|
 | `ncbifam` | 14× | 1.2× |
 | `interpro` | 20× | 1.7× |
-| `kofam` | 29× | 2.5× |
+| `kofam` | 29× | 2.4× |
 | **`signalp`** | **62×** | **5.2×** |
-| **`tmbed`** | **66×** | **5.5×** |
+| **`tmbed`** | **65×** | **5.5×** |
 
 **Budget five times a linear estimate for `signalp` and `tmbed` past about
 100k proteins, and double it for the rest.**
@@ -1144,9 +1146,10 @@ The old rule was derived from the six stages that had finished at the time, and
 the tempting explanation — that those six ran unopposed — is wrong. Recovering
 each stage's start from that run's state file (`finished` minus `seconds`) puts
 `pfam`, `ncbifam` and `kofam` inside the SignalP and TMbed windows for
-essentially their whole lives, and `dbcan` and `diamond` started in the same
-second as `pfam`. Only `emapper`, which ran for 76 seconds, had the machine to
-itself. At `stage_workers: 3` an uncontended stage is the exception.
+essentially their whole lives. `emapper` and `dbcan` started in the same
+second as `pfam`, and `diamond` took `emapper`'s slot 76 seconds later, so
+none of them had the machine to itself. At `stage_workers: 3` an uncontended
+stage is the exception.
 
 What actually made the rule optimistic is that the six were **short**. None
 lived long enough for contention to compound: the longest of them, `kofam`,
@@ -1170,15 +1173,21 @@ On that same run, with `stage_workers: 3`, the stages started here:
 |---|---|---|
 | 0 s | `emapper`, `pfam`, `dbcan` | first three **in table order** |
 | 76 s | `diamond` | emapper finished |
-| 291 s | `signalp` | diamond finished |
+| 367 s | `signalp` | diamond finished |
 | 617 s | `tmbed` | dbcan finished |
 | 7.2 h | `cluster`, `ncbifam` | pfam finished |
 | 12.8 h | `kofam` | ncbifam finished |
 | **27.1 h** | **`interpro`** | kofam finished |
 
-InterProScan is the longest stage in the pipeline and it started **27 hours
-in**, because it is tenth in a table whose first three entries include one
-that takes ten minutes. Since v0.4.0 the scheduler sorts each round's ready
+`signalp`'s row is derived rather than read: it is DIAMOND's start plus
+DIAMOND's duration (76 s + 291 s), the only moment between 76 s and 617 s at
+which a worker came free. That run's state file was not re-read for it.
+
+InterProScan's 56.8 h put it in a near-tie with SignalP and TMbed for the
+longest stage of that run — both ran a little longer — and on the
+38,204-protein run it is the longest outright. It started **27 hours in**,
+because it is tenth in a table whose first three entries include one that
+takes ten minutes. Since v0.4.0 the scheduler sorts each round's ready
 stages longest-first, so the hours-class stages claim the workers and dbcan
 waits instead.
 
@@ -1194,8 +1203,8 @@ and everything else in its class follows in measured order. Replaying these
 measurements through the dispatch loop is what the figures in the CHANGELOG
 entry are, and `metaannot describe --json` publishes the two numbers (`cost`
 and `order_s`) the order comes from. It is still worth giving InterProScan its
-own pass at this scale — see below — because the ordering cannot make the
-longest stage shorter; what it can do is stop it starting a day late.
+own pass at this scale — see below — because the ordering cannot make a long
+stage shorter; what it can do is stop it starting a day late.
 
 ### Sizing your run
 
@@ -1210,17 +1219,17 @@ below.
 
 Past roughly 150k proteins, three decisions matter more than any tuning:
 
-1. **Give InterProScan its own pass.** It is the longest stage by a wide
-   margin. Since v0.4.0 the scheduler dispatches the hours-class stages before
-   the short ones, so it no longer starts *behind* `dbcan` and `diamond` — but
-   with only `stage_workers` running at once it still may not get a slot in
-   the first round, and when it shares it gets `threads / stage_workers` CPU.
-   Running it alone gives it the whole machine:
+1. **Give InterProScan its own pass.** With `topology` off it is the longest
+   stage on both measured runs; with it on, SignalP and TMbed ran as long as
+   it did at 455k. The scheduler now dispatches it ahead of every other
+   stage, so it no longer starts *behind* anything — but when it shares it
+   gets `threads / stage_workers` CPU, and it keeps that cut for its whole
+   life. Running it alone gives it the whole machine:
    ```bash
    python metaannot.py run --config config.yaml --only interpro
    python metaannot.py run --config config.yaml          # everything else
    ```
-   On a 455k run, letting it start last cost most of a day.
+   On the 455k run it started 27 hours in.
 
 2. **Ask whether the whole database needs annotating.** The expensive stages
    run over `proteins_faa`, but only the proteins that survive to the quant
@@ -1289,7 +1298,7 @@ than trusted.
 
 ## What has actually been run
 
-**One real dataset end to end, and a second in progress.**
+**One real dataset end to end, and a second that has since finished.**
 
 A label-free FragPipe run — 38,204 proteins, 122,278 features, 36 samples in six
 groups — went through fifteen of the twenty-one stages: `emapper` (reuse),

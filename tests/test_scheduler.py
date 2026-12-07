@@ -700,18 +700,19 @@ def test_the_run_says_which_gpu_stages_share_one_device(tmp_path, stub_bin):
 # --- longest-processing-time-first ------------------------------------
 # symptom: every stage with no dependencies is ready in the first round and
 # stage_workers is 4, so the first four IN TABLE ORDER started. On the
-# 455,571-protein run that handed workers to cluster (109 s) and dbcan
-# (10 min) while signalp and tmbed — nearly an hour each on a set an order
+# 455,571-protein run that handed workers to dbcan (10 min) and diamond
+# (5 min) while signalp and tmbed — nearly an hour each on a set an order
 # of magnitude smaller — queued behind them.
 #
 # SECOND SYMPTOM, and the reason half of this block was rewritten: v0.4.0
 # sorted by the cost rank ALONE, which is a three-level ordinal. The eleven
 # hours-class stages tied on it, Python's sort is stable, and so the whole
 # hours class was dispatched in TABLE ORDER — with interpro, the longest stage
-# in the pipeline, seventh of it. The two tests written to prove the ordering
-# worked pinned that: one asserted a first wave with interpro ABSENT, and one
-# asserted the tie order as though table order were a neutral tiebreak. The
-# mechanism was tested; the discrimination never was. See stage_priority().
+# of the reference run, seventh of it. The two tests written to prove the
+# ordering worked pinned that: one asserted a first wave with interpro ABSENT,
+# and one asserted the tie order as though table order were a neutral
+# tiebreak. The mechanism was tested; the discrimination never was. See
+# stage_priority().
 def _wave_one(ma):
     """The stages a fresh run finds ready in its first round."""
     return [st["name"] for st in ma.STAGES if not st["deps"]]
@@ -763,7 +764,11 @@ def _ordinal_only(ma):
 # could agree with a wrong implementation; a replay of measurements cannot.
 UNTIMED_BY_EITHER_RUN = ("jackhmmer", "hhblits", "context", "smorf")
 MEASURED_38K = {
-    "emapper": 3, "pfam": 1620, "dbcan": 41, "diamond": 10, "signalp": 3348,
+    # diamond is 9.7 and not 10: the reference run recorded 9.7 s, the
+    # TUTORIAL prints that, and with the whole second here the README (which
+    # divides these tables) and the TUTORIAL (which divides its own cells)
+    # gave one stage two multiples, 29x and 30x, and a test held them apart.
+    "emapper": 3, "pfam": 1620, "dbcan": 41, "diamond": 9.7, "signalp": 3348,
     "tmbed": 3132, "cluster": 14, "ncbifam": 1440, "kofam": 1764,
     "interpro": 10224, "smorf": 10, "context": 10, "integrate": 30,
     "jackhmmer": 1000, "hhblits": 1000, "esmfold": 5760, "foldseek": 57,
@@ -783,6 +788,31 @@ MEASURED_455K = dict(
 COHORT_SELECTION = frozenset({"emapper", "pfam", "dbcan", "diamond", "cluster",
                               "ncbifam", "kofam", "interpro", "integrate",
                               "finalise", "join"})
+
+# What the 38,204-protein run did not TIME, which is wider than what it did not
+# run: the stages neither run enabled, unipept and taxonomy, which only the
+# larger run enabled, and integrate, finalise and join, which it recorded only
+# as a bound ("under a minute each"). Every sentence in this repository about
+# "the stages both runs timed" - a ratio between the runs, or which stage was
+# longest on one of them - is a sentence about the complement of this, and the
+# tests that hold those sentences to these tables read it from here.
+PLACED_OR_BOUNDED_ON_38K = UNTIMED_BY_EITHER_RUN + (
+    "unipept", "taxonomy", "integrate", "finalise", "join")
+
+# MEASURED_455K AS IT SHIPPED, from v0.7.0 until the correction above. Nothing
+# schedules from it and no live sentence may be computed from it: interpro
+# carries SignalP's duration and signalp and tmbed share a placeholder, exactly
+# as they did. It is kept for one reason. Released CHANGELOG sections quote
+# makespans replayed from THIS table, a released section is a record and is
+# not rewritten, and a record cannot be held to its own numbers once the table
+# those numbers came from is gone. So the figures the corrected table replaced
+# stay derivable, and
+# test_the_changelog_names_every_makespan_the_corrected_table_replaced in
+# tests/test_docs.py replays them.
+SHIPPED_455K_BEFORE_THE_CORRECTION = dict(
+    MEASURED_38K, emapper=76, diamond=291, cluster=109, dbcan=617,
+    ncbifam=20160, pfam=25920, kofam=51480, interpro=208396, signalp=205200,
+    tmbed=205200)
 
 
 def _replay(ma, durations, key, slots, selection=None, gpu_slots=1):
@@ -903,8 +933,8 @@ def test_a_run_says_on_its_log_which_order_it_is_taking(tmp_path, stub_bin,
 def test_a_short_stage_never_outranks_a_long_one_wherever_the_table_puts_it(
         ma):
     order = sorted(_wave_one(ma), key=ma.stage_priority, reverse=True)
-    # interpro is tenth in the table and the longest stage in the pipeline;
-    # cluster and smorf are seconds and sit on either side of it.
+    # interpro is tenth in the table and the longest stage on the reference
+    # run; cluster and smorf are seconds and sit on either side of it.
     for short in ("cluster", "smorf", "dbcan", "diamond"):
         assert order.index("interpro") < order.index(short), (
             f"{short} is dispatched before interpro: {order}")
@@ -934,7 +964,7 @@ def test_interpro_is_dispatched_before_every_measurably_shorter_stage(ma):
     names = ma.STAGE_NAMES
     shorter = [n for n in names
                if ma.STAGE_ORDER_S[n] < ma.STAGE_ORDER_S["interpro"]]
-    # it is the longest stage in the pipeline, so that is every other stage
+    # the longest stage on the reference run, so that is every other stage
     assert len(shorter) == len(names) - 1
 
     order = sorted(names, key=ma.stage_priority, reverse=True)
@@ -1131,7 +1161,8 @@ def test_the_measured_durations_replay_to_a_shorter_run(ma):
     for label, durations in (("38,204 proteins", MEASURED_38K),
                              ("455,571 proteins", MEASURED_455K)):
         for what, selection, slots in cases:
-            was, _ = _replay(ma, durations, _ordinal_only(ma), slots, selection)
+            was, was_first = _replay(ma, durations, _ordinal_only(ma), slots,
+                                     selection)
             now, first = _replay(ma, durations, ma.stage_priority, slots,
                                  selection)
             assert now < was, (
@@ -1140,10 +1171,21 @@ def test_the_measured_durations_replay_to_a_shorter_run(ma):
                 "h, so the ordering bought nothing")
             floor = _critical_path(ma, durations, selection)
             assert now >= floor           # the replay cannot beat the graph
-            # interpro starts at t=0 under the new key in every one of these,
-            # which is where the whole saving comes from: its completion is
-            # the makespan, so every hour it waits is an hour on the wall.
+            # interpro starts at t=0 under the new key in every one of these
+            # and waits for a worker under the old one, which is where the
+            # saving comes from. NOT hour for hour, though. This comment used
+            # to say "its completion is the makespan, so every hour it waits
+            # is an hour on the wall", and on the table that had SignalP's
+            # duration in interpro's cell that held wherever the run landed
+            # on interpro's own chain - but not on the whole pipeline at 3
+            # workers, which gave back 13.7 h for a 27.1 h wait even then. On
+            # the corrected 455,571-protein durations signalp outlasts it, so
+            # the whole pipeline gets back LESS than interpro had waited at
+            # the default 4 as well.
             assert first["interpro"] == 0.0, (label, what, slots)
+            assert was_first["interpro"] > 0.0, (label, what, slots)
+            if durations is MEASURED_455K and selection is None:
+                assert was - now < was_first["interpro"], (what, slots)
             assert _replay(ma, durations, ma.stage_priority, slots,
                            selection)[0] == now      # deterministic
 
@@ -1172,7 +1214,7 @@ def test_no_slot_count_is_made_worse_by_the_tie_break(ma):
     """
     for durations in (MEASURED_38K, MEASURED_455K):
         for selection in (None, COHORT_SELECTION):
-            for slots in range(1, 7):
+            for slots in range(1, len(_wave_one(ma)) + 2):
                 was, _ = _replay(ma, durations, _ordinal_only(ma), slots,
                                  selection)
                 now, _ = _replay(ma, durations, ma.stage_priority, slots,
@@ -1183,15 +1225,15 @@ def test_no_slot_count_is_made_worse_by_the_tie_break(ma):
 def test_the_saving_does_not_rest_on_the_stages_no_run_has_timed(ma):
     """The sensitivity of every claim above to the placed rows.
 
-    jackhmmer, hhblits, unipept, context, smorf and taxonomy have never been
-    enabled on a run this repository publishes durations for, so both tables
-    above carry the placements STAGE_ORDER_S gives them, and a comparison that
-    depended on those placements would be arguing with itself. This scales
-    them and reports what actually happens, in both directions.
+    The stages in UNTIMED_BY_EITHER_RUN have never been enabled on a run this
+    repository publishes durations for, so both tables above carry the
+    placements STAGE_ORDER_S gives them, and a comparison that depended on
+    those placements would be arguing with itself. This scales them and
+    reports what actually happens, in both directions.
 
-    DOWN, which is the direction the placement argues for — the three
-    hours-class ones query the dark set, a few percent of a proteome, rather
-    than all of it — nothing changes direction at all.
+    DOWN, which is the direction the placement argues for — jackhmmer and
+    hhblits query the dark set, a few percent of a proteome, rather than all
+    of it — nothing changes direction at all.
 
     UP BY TEN, so that stages nothing has ever timed become the longest things
     in their own rank while the table still dispatches them near the bottom of
@@ -1238,13 +1280,15 @@ def test_the_order_survives_any_rescaling_of_the_reference_seconds(ma):
 
     List scheduling reads only the ORDER of its priority list, so a monotone
     rescaling of every figure in STAGE_ORDER_S produces the same dispatch
-    order and the same schedule. That is the whole licence for shipping one
-    run's durations as a static table: a box four times faster, or a dataset
-    an order of magnitude larger, schedules identically, and the only thing
-    that could reorder the table is a change that moves some stages and not
-    others — an accelerator, not a faster machine. It is also the reason the
-    next reader must not "fix" these numbers into a constant per rank: a
-    constant is not a rescaling, it is the ordinal again.
+    order and the same schedule. That is the licence for shipping one run's
+    durations as a static table on a box that is uniformly faster or slower.
+    It is NOT a licence for a larger dataset, which this docstring used to
+    fold in: the 455,571-protein run moved signalp and tmbed past interpro,
+    so a dataset can reorder the durations as surely as an accelerator can.
+    What the table is worth on that run is a replay and not this test — see
+    test_the_reference_order_costs_nothing_on_the_run_that_does_not_keep_it.
+    It is also the reason the next reader must not "fix" these numbers into a
+    constant per rank: a constant is not a rescaling, it is the ordinal again.
     """
     scales = [lambda s: s / 3600.0, lambda s: math.log(s), lambda s: s ** 0.5,
               lambda s: 7 * s + 11, lambda s: s * 0.03]
@@ -1255,6 +1299,54 @@ def test_the_order_survives_any_rescaling_of_the_reference_seconds(ma):
         for durations in (MEASURED_38K, MEASURED_455K):
             assert _replay(ma, durations, key, 3)[1] == \
                 _replay(ma, durations, ma.stage_priority, 3)[1]
+
+
+def test_the_reference_order_costs_nothing_on_the_run_that_does_not_keep_it(
+        ma):
+    """What is left of "one run's order is a fair table for every run".
+
+    The comment at STAGE_ORDER_S used to say the 455,571-protein run put
+    every stage both runs timed in the same order as the reference run, and
+    that this was checked. Nothing checked it, and it was true only of a table
+    that had SignalP's duration in interpro's cell: on that run's own state
+    file signalp and tmbed each outlast interpro. So the PREMISE is asserted
+    here first, as false. The claim under it would be vacuous on a pair of
+    tables that agreed, and the day a corrected table makes them agree again
+    this fails and the sentences that say they do not have to be found.
+
+    The claim that survives is about cost and not about order: dispatched in
+    the reference order, the larger run's own durations replay no longer than
+    they do dispatched in that run's OWN order. Swept over both selections and
+    every worker count from serial to more workers than the first wave has
+    hours-class stages.
+
+    A replay, with a replay's limit: the durations are held fixed while the
+    order changes, and the resource guide's own point about that run is that
+    a stage's duration depends on what ran beside it. This compares two
+    orders over one set of numbers; it does not predict a run.
+    """
+    def own(name):
+        return (ma.stage_cost(name), MEASURED_455K[name])
+
+    timed = [n for n in ma.STAGE_NAMES if n not in PLACED_OR_BOUNDED_ON_38K]
+    by_reference = sorted(timed, key=ma.stage_priority, reverse=True)
+    by_itself = sorted(timed, key=own, reverse=True)
+    assert by_reference != by_itself, (
+        "the two runs now order their stages alike, and README's Parallelism "
+        "section and the comment at STAGE_ORDER_S both say they do not")
+    assert by_reference[0] == "interpro" != by_itself[0], (by_reference,
+                                                           by_itself)
+
+    hours_first = sum(1 for n in _wave_one(ma) if ma.stage_cost(n) == 3)
+    for selection in (None, COHORT_SELECTION):
+        for slots in range(1, hours_first + 2):
+            ref, _ = _replay(ma, MEASURED_455K, ma.stage_priority, slots,
+                             selection)
+            best, _ = _replay(ma, MEASURED_455K, own, slots, selection)
+            assert ref <= best, (
+                f"at {slots} workers the reference order costs "
+                f"{(ref - best) / 3600:.2f} h on the 455,571-protein "
+                "durations against that run's own order")
 
 
 def test_remaining_path_length_would_order_this_graph_the_same_way(ma):
@@ -2457,7 +2549,7 @@ def test_a_dry_run_writes_neither_artefact(tmp_path, stub_bin):
 # a seconds-class one has given it away for its whole life.
 #
 # On the 455,571-protein run InterProScan was launched with -cpu 7 while
-# signalp and tmbed held the other 15. Those two finished at 57 h; InterProScan
+# signalp and tmbed held the other 15. When those two finished, InterProScan
 # spent its remaining hours on 7 of 22 cores with 14 idle.
 def _round_of(ma, total, weights):
     """The cuts share() would make across one dispatch round."""
