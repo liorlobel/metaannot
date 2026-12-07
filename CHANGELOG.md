@@ -8,14 +8,14 @@ No stage computes anything differently, and upgrading recomputes nothing.
 
 **A run now records the bytes that made it, and the console compares them.**
 `__version__` names a release and has never named a build; one machine held
-five `metaannot.py` files that all said `0.2.0` and were four different
-builds, and a finished cohort could not say which of them produced it. Every
-run now records the sha256 of the file that ran, in `_run.source_sha256` and
-on the first line it writes to the log. The console sets that digest against
-the one the engine it asked reports, where it used to compare version strings
-— a check that stayed silent in exactly the case it was written for. What the
-page may conclude from a digest was cut down to what a digest can show: that
-the files differ, and not which is newer.
+five `metaannot.py` files that all said `0.2.0` and were four different builds,
+and a finished cohort could not say which of them produced it. Every run now
+records the sha256 of the file that ran in `_run.source_sha256`, and its short
+form on the first line it writes to the log. The console sets that digest
+against the one the engine it asked reports, where it used to compare version
+strings — a check that stayed silent in exactly the case it was written for.
+What the page may conclude from a digest was cut down to what a digest can
+show: that the files differ, and not which is newer.
 
 **One measurement had been filed under the wrong stage, and v0.7.2 published
 a figure computed from it as a correction.** The 455,571-protein table carried
@@ -38,13 +38,14 @@ POSIX, and every place that says it imports there says that too.
 These changes were read, before they shipped, by reviewers who had not
 written them. They found one defect in the new code that took the page down —
 a value nested deeply enough, where the run record should hold a string,
-answered 500 on CPython 3.15 — and the new comparison misreading a version
-that was falsy, or that differed from the engine's only by a character a
-browser does not show; along with text that still stood beside the corrected
-figures describing the old ones, and tests that accepted documents they
-should have refused. All of it is fixed here and recorded under Fixed, with
-one thing named as not fixed: the same nesting in `host` or `started` still
-raises further down the page, as it did before.
+answered 500 on CPython 3.15 — and the new comparison calling a falsy version
+no version, and printing one that differed from the engine's only by a
+character a browser does not show as though the two were the same; along with
+text that still stood beside the corrected figures describing the old ones,
+and tests that accepted documents they should have refused. All of it is
+fixed here and recorded under Fixed, with one thing named as not fixed: the
+same nesting in `host` or `started` still raises further down the page, as it
+did before.
 
 `SIGNATURE_VERSION`, `DESCRIBE_VERSION` and `DOCTOR_VERSION` do not move, and
 that was checked rather than assumed: no stage's `keys`, `deps` or cost
@@ -60,7 +61,7 @@ change failed in setup, before a test ran.
 
 ### Added
 
-**`source_sha256` in the state file, and the same digest on the first line a
+**`source_sha256` in the state file, and its short form on the first line a
 run writes to its log.** `__version__` names a RELEASE and has never named a
 BUILD. The machine
 that produced the 8-plex cohort holds five `metaannot.py` files that all say
@@ -229,55 +230,56 @@ third bullet above is about were replayed from the tables and read by nothing.
 Each of those is held now, and each was driven by reverting the text it guards.
 
 What earlier sections of this file say is left as they shipped it. v0.7.2's
-gives the 1.02× above and a measured range of 14–66×. v0.7.0's gives the
-replay as 86.6 h against 72.9 h in its opening, calls InterProScan the longest
-stage in the pipeline at 57.9 h — SignalP's figure; InterProScan ran 56.8 h —
-gives the per-stage spread as 8×–66×, and says that inside every cost rank the
-runs order the stages both of them timed the same way, which the corrected
-table contradicts in the hours rank. On that it rests the claims that one
-run's measurements are a fair table for every run and that a dataset an order
-of magnitude larger schedules the same way. It repeats the 57.9 h in its
-opening and again beside the 27.1 h start, where it also quotes 86.6 from the
-replay table; says in both the progress-probe entry and the scheduler entry
-that once the order is right what remains is `stage_workers` and InterProScan
-itself; says every hour InterProScan waited on the 455,571-protein run was an
-hour on the wall; calls it the longest stage in the pipeline there and again
-of the first wave an old test pinned; and counts `unipept` and `taxonomy`
-among the stages never enabled on a run with published durations, when the
-455,571-protein run ran both. v0.4.0's calls InterProScan the longest stage in
-the pipeline in its own account of that run. v0.7.0's and v0.5.0's both carry
-the 27-hour `dbcan` wait. None of that is edited, because a shipped section is
-a record. The replay table is the exception already made and recorded above,
-and the table as it shipped is kept in `tests/test_scheduler.py` beside the
-corrected one, so that the figures it produced are still a derivation and not
-a memory.
+gives the 1.02× above and a measured range of 14–66×. v0.7.0's gives the replay
+as 86.6 h against 72.9 h in its opening, calls InterProScan the longest stage
+in the pipeline at 57.9 h — SignalP's figure; InterProScan ran 56.8 h — gives
+the per-stage spread as 8×–66×, and says that inside every cost rank the runs
+order the stages both of them timed the same way, which the corrected table
+contradicts in the hours rank and, through `foldseek`, in the minutes rank. On
+that it rests the claims that one run's measurements are a fair table for every
+run and that a dataset an order of magnitude larger schedules the same way. It
+repeats the 57.9 h in its opening and again beside the 27.1 h start, where it
+also quotes 86.6 from the replay table; says in both the progress-probe entry
+and the scheduler entry that once the order is right what remains is
+`stage_workers` and InterProScan itself; says every hour InterProScan waited on
+the 455,571-protein run was an hour on the wall; calls it the longest stage in
+the pipeline there and again of the first wave an old test pinned; and counts
+`unipept` and `taxonomy` among the stages never enabled on a run with published
+durations, when the 455,571-protein run ran both. v0.4.0's calls InterProScan
+the longest stage in the pipeline in its own account of that run. v0.7.0's and
+v0.5.0's both carry the 27-hour `dbcan` wait. None of that is edited, because a
+shipped section is a record. The replay table is the exception already made and
+recorded above, and the table as it shipped is kept in
+`tests/test_scheduler.py` beside the corrected one, so that the figures it
+produced are still a derivation and not a memory.
 
 #### Two documents that described a run they had
 
-**README, TUTORIAL and CLAUDE.md denied stages that had run.** All three
-listed `unipept` and `taxonomy` among the stages that "have still never run on
-real data". The 8-plex Pittsburgh run ran both, in 195.1 s and 26.5 s, leaving
-16 MB of `taxonomy_comparison.tsv` on disk; all three also still described that
-run as in progress, when it had finished in 84.2 h. Seventeen of the
-twenty-one stages have now run on real data, not fifteen. That run's DIAMOND
-columns are the one part of it that does not carry forward: it used the old
-global `diamond_min_pident: 30`, and re-deriving it under the current floors
+**README, TUTORIAL and CLAUDE.md denied stages that had run.** All three listed
+`unipept` and `taxonomy` among the stages that had still never run on real
+data. The 8-plex Pittsburgh run ran both, in 195.1 s and 26.5 s, leaving 16 MB
+of `taxonomy_comparison.tsv` on disk; README and TUTORIAL also still described
+that run as in progress, and CLAUDE.md credited only its 3-plex subset as
+complete, when it had finished in 84.2 h. Seventeen of the twenty-one stages
+have now run on real data, not fifteen. That run's DIAMOND columns are the one
+part of it that does not carry forward: it used the old global
+`diamond_min_pident: 30`, and re-deriving it under the current floors
 (`run --from integrate`, 3 min 49 s) takes CARD from 15,374 proteins to 4,128
 and VFDB from 68,103 to 19,169, while moving the bins by four proteins in
 total and leaving `source_agreement.tsv` byte-identical.
 
-**TUTORIAL's planning rule was derived from the stages that were not
-contending.** The resource guide said the overshoot against a linear estimate
-ran 1.2× to 2.5×, so doubling a linear estimate past ~100k proteins was
-fair and if anything pessimistic. That was computed from the six stages that
-had finished, and not because those six ran unopposed — reconstructing their
-starts from the state file puts `pfam`, `ncbifam` and `kofam` inside the
-SignalP and TMbed windows for almost all of their lives. They were simply
-SHORT, and contention costs a stage more the longer it is exposed to it, so a
-sample of early finishers understates it however busy the machine was. With
-the three long stages in, SignalP overshoots 5.2× and TMbed 5.5×. The guide
-now says to budget **five times** linear for those two and double for the rest,
-and shows the per-stage table it comes from.
+**TUTORIAL's planning rule was derived from the stages that finished early.**
+The resource guide said the overshoot against a linear estimate ran 1.2× to
+2.5×, so doubling a linear estimate past ~100k proteins was a fair planning
+rule, and an optimistic one for the worst stage. That was computed from the six
+stages that had finished, and not because those six ran unopposed —
+reconstructing their starts from the state file puts `pfam`, `ncbifam` and
+`kofam` inside the SignalP and TMbed windows for almost all of their lives.
+They were simply SHORT, and contention costs a stage more the longer it is
+exposed to it, so a sample of early finishers understates it however busy the
+machine was. With the three long stages in, SignalP overshoots 5.2× and TMbed
+5.5×. The guide now says to budget **five times** linear for those two and
+double for the rest, and shows the per-stage table it comes from.
 
 #### One program that could not be imported where it cannot serve
 
