@@ -1516,9 +1516,13 @@ def next_detail(ahead):
     names it ranks ahead of this one.
 
     "nothing is blocking it" was the whole sentence, and it is a claim about
-    the dependency graph that a reader takes as a claim about the queue. On the
-    455,571-protein run the page listed dbcan NEXT above ncbifam NEXT, the
-    engine dispatched ncbifam, and dbcan did not get a worker for 27 hours. So
+    the dependency graph that a reader takes as a claim about the queue.
+    Replayed over the 455,571-protein durations under the v0.4.0 order at that
+    run's `stage_workers: 3`, the page lists dbcan NEXT above ncbifam NEXT, the
+    engine dispatches ncbifam, and dbcan does not get a worker for 57 hours.
+    (This said "on the 455,571-protein run ... for 27 hours", as a thing that
+    happened. That run predates the dispatch order and started dbcan in its
+    first second; 27 hours is when InterProScan started on it.) So
     the graph half is now said as the graph half, and the queue half is said
     separately - as a RANKING and nothing more. This console does not know how
     many workers are free or whether gpu_lease will defer a GPU stage, so it

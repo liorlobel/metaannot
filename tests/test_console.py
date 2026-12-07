@@ -4183,8 +4183,9 @@ def test_a_ready_stage_says_which_other_ready_stages_the_engine_takes_first(
     the table the same way". Contract dropped the field, so the page rendered
     the queue in table order: dbcan NEXT, diamond NEXT, cluster NEXT, then
     ncbifam, kofam and interpro. The operator reads the first NEXT as the stage
-    about to start; the engine starts ncbifam, and on the run this comes from
-    dbcan did not get a worker for over 27 hours.
+    about to start; the engine starts ncbifam, and replayed over the
+    455,571-protein durations at that run's `stage_workers: 3` dbcan does not
+    get a worker for 57 hours.
 
     AND THE SAME DEFECT ONE LEVEL DOWN, which is why the expectation below
     moved. `cost` is a three-level ordinal on which eleven stages tie, so it

@@ -1389,8 +1389,8 @@ the longest by an order of magnitude: it is 1.8× the next longest on the
 of those three ran 1.02× as long as the shortest. The point is the tie, not a
 gap.
 Dispatching in pure table order instead, as it did before v0.4.0, gave the
-first wave to `dbcan` (10 min) and `diamond` (5 min) while `signalp` and
-`tmbed` (about an hour each) queued.
+first wave to `dbcan` and `diamond` — 10 min and 5 min on the 455,571-protein
+run — while `signalp` and `tmbed`, which ran 57.9 h and 57.0 h there, queued.
 
 Both numbers are published per stage in `describe --json`, as `cost` and
 `order_s`, so the dispatch order is reproducible from the release alone —
@@ -1417,8 +1417,10 @@ make it. THE SLOT COUNT IS PART OF THAT CLAIM AND NOT A DETAIL: at
 `stage_workers: 3`, which is what the 455,571-protein run used, the same
 reordering saves 12.8 h and is still 13.1 h above the critical path, because
 there the run is bounded by the work rather than by the graph. What is left
-after that is `stage_workers` and InterProScan itself. See [Sizing your
-run](TUTORIAL.md#sizing-your-run) for both.
+after that is `stage_workers` and the long stages themselves: InterProScan on
+the reference run and wherever `topology` is off, and SignalP and TMbed beside
+it on the 455,571-protein run, where the critical path runs through `signalp`.
+See [Sizing your run](TUTORIAL.md#sizing-your-run) for both.
 
 ```yaml
 threads: 32
@@ -3364,8 +3366,8 @@ stage reports separately for exactly this reason: its summary line is
 earlier pass left rather than folding it again.
 
 **They do not scale linearly.** On a 455,571-protein run — 11.9× the size —
-the stages came in at **14–65×**, not 12×: tmbed 65×, signalp 62×, kofam 29×,
-diamond 29×, emapper 25×, interpro 20×, pfam 16×, dbcan 15×, ncbifam 14×. The
+the stages came in at **14–65×**, not 12×: tmbed 65×, signalp 62×, diamond 30×,
+kofam 29×, emapper 25×, interpro 20×, pfam 16×, dbcan 15×, ncbifam 14×. The
 figures are `MEASURED_38K` and `MEASURED_455K` in `tests/test_scheduler.py`,
 where the dispatch-order replay takes its durations from, so they can be
 re-derived rather than taken on trust.
@@ -3376,8 +3378,9 @@ ones that finished afterwards were the worst of the set, which is the direction
 that matters for planning.
 
 The cause is contention rather than size: at 38k a long stage rarely overlaps
-another long stage, and at 455k every one of them overlaps every other for its
-whole life. SignalP measured 11.4 sequences/s with the machine mostly to
+another long stage, and at 455k SignalP and TMbed ran side by side for 57 h
+while pfam, ncbifam and kofam each ran essentially their whole lives beside
+both. SignalP measured 11.4 sequences/s with the machine mostly to
 itself and 2.0–3.2 sequences/s alongside tmbed and kofam — the same work,
 three to five times slower.
 
@@ -3398,9 +3401,11 @@ after 30.7 h, InterProScan had been going 3.7 h, and TMbed had written nothing
 at all in 30.7 h. **They finished, and the figures are now in the tree**, in
 `MEASURED_455K` in `tests/test_scheduler.py`, where the dispatch-order replay
 takes its durations from: SignalP 57.9 h, TMbed 57.0 h, InterProScan 56.8 h.
-All three are the same order as each other because they ran concurrently for
-almost their whole lives, which is the contention this section is about rather
-than an exception to it.
+SignalP and TMbed are within an hour of each other because they ran side by
+side for almost their whole lives. InterProScan did not: it started 27 hours
+in, overlapped each of them for a little over half of its own run, and ran its
+last 25.9 h with the machine largely to itself. All of that is the contention
+this section is about rather than an exception to it.
 
 Two of those three were wrong here, and all three were wrong in the test
 table, until they were read off that run's own `.metaannot_state.json`.

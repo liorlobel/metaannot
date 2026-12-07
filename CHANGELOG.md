@@ -84,13 +84,16 @@ that now, with the run named on each side of the comparison. So do TUTORIAL,
 which called InterProScan the longest stage "by a wide margin" in the very
 section about runs past 150k proteins; CLAUDE.md's dispatch-order bullet; and
 the comments and docstrings in `metaannot.py` and `tests/` that still made the
-unqualified claim, one of which had kept "by an order of magnitude" after the
+unqualified claim, two of which — the comment above `STAGE_COSTS` and
+`stage_priority()`'s docstring — had kept "by an order of magnitude" after the
 README dropped it. InterProScan IS the longest stage on the reference run. That
 is why the tie-break was written and why its row is the one the dispatch order
 rests on, so nothing about the order changes and no `order_s` moves.
 
 The same cells had been used for more than that sentence, and each of these is
-now recomputed by a test that parses the prose instead of trusting it:
+now held by a test. Where the sentence carries a figure, the test parses it out
+of the prose and recomputes it; the fourth carries none, and what holds it is
+an assertion inside the replay it comments on:
 
 - README's Scale list gave `signalp 61×` and a range of 14–66×. On the
   state-file figures they are 62× and 14–65×. The 66 was TMbed over the shared
@@ -107,27 +110,79 @@ now recomputed by a test that parses the prose instead of trusting it:
   order, the larger run's durations replay no longer than they do taken in
   that run's own order.
 - A comment in the replay test said InterProScan's "completion is the makespan,
-  so every hour it waits is an hour on the wall". With SignalP the longer of
-  the pair that stops being true of the whole pipeline, and the test now
-  asserts the weaker thing that is.
+  so every hour it waits is an hour on the wall". Of the whole pipeline at
+  `stage_workers: 3` that was not true on the shipped table either, which
+  replays to 13.7 h saved for a 27.1 h wait; with SignalP the longer of the
+  pair it stops being true at the default worker count as well, and the test
+  now asserts the weaker thing that is.
 - TUTORIAL's overshoot table gave `kofam` 2.5×, and the tables give 2.4×. That
   one is not from the mis-filed cells: it turned up because the test that pins
   the table could not hold the rows around it and skip that row.
 - TUTORIAL's start table had SignalP starting at 291 s, "diamond finished".
   291 s is how long DIAMOND ran. It started at 76 s, so it finished at 367 s,
   and that is where a replay of table order starts SignalP. Corrected from the
-  replay: that run's state file was not re-read for it.
+  replay: that run's state file was not re-read for it, and TUTORIAL now says
+  under the table that this row is derived rather than read.
+
+A second reading, by reviewers who had not written the first, found that the
+text standing beside those corrected figures still described the old picture.
+None of these is a number computed from the mis-filed cells. Each is a
+sentence the corrected rows contradict:
+
+- The paragraph above TUTORIAL's start table had `dbcan` and `diamond` starting
+  in the same second as `pfam`, and only `emapper` with the machine to itself.
+  The table has `diamond` starting 76 s in, on `emapper`'s slot, and `emapper`
+  sharing every one of its seconds with `pfam` and `dbcan`.
+- README and TUTORIAL each said that at 455k every long stage overlapped every
+  other for its whole life, and README that SignalP, TMbed and InterProScan
+  ran concurrently for almost all of theirs. `pfam`, `ncbifam`, `kofam` and
+  `interpro` ran one after another. InterProScan started 27.1 h in and
+  overlapped SignalP and TMbed for a little over half of its own run.
+- TUTORIAL gave SignalP and TMbed as having "finished at" 57.9 h and 57.0 h.
+  Those are how long each ran — the start table's slip again, a duration
+  worded as a moment. They say "took" now.
+- README's Parallelism section and the progress counter's docstring said that
+  once the order is right, what is left is `stage_workers` and InterProScan
+  itself. On the 455,571-protein durations the critical path runs through
+  `signalp`: at the default worker count, replaying InterProScan as if it took
+  no time at all moves the end of the run by nothing.
+- README gave `diamond` 29× and TUTORIAL 30×, and a test added in the first
+  pass required them to disagree. The reference run recorded 9.7 s and
+  `MEASURED_38K` held the whole second. It holds 9.7 now, and README says 30×.
+- The scheduler's own account of the first wave named `cluster` (109 s) among
+  the stages that held a worker ahead of the long ones. It is seventh in the
+  table and never did; the pair was `dbcan` and `diamond`. README's version of
+  the sentence set the 455k durations of that pair beside the 38k durations of
+  SignalP and TMbed, and named neither run.
+- The console's `next_detail()` docstring said that on that run `dbcan` "did
+  not get a worker for 27 hours". That run predates the dispatch order and
+  started `dbcan` in its first second; 27.1 h is when InterProScan started.
+  Replayed under the v0.4.0 order at that run's `stage_workers: 3`, the wait
+  is 57.0 h, and the docstring says that now, as a replay.
+- TUTORIAL still gave the spread as 14–30× above a table carrying 62× and 65×,
+  and one of its headings still called that run "in progress".
+
+The tests that pin the first list were strengthened in the same reading,
+because they accepted too much. The ban on the unqualified "longest stage" let
+through three of the spellings this entry had just corrected, a trailing
+comment and a string literal; the table checks skipped ESMFold's cells and any
+cell in a unit they could not parse; the start table's "why then" column,
+which is where the 291 s row was wrong, was never read; and the sentences the
+third bullet above is about were replayed from the tables and read by nothing.
+Each of those is held now, and each was driven by reverting the text it guards.
 
 What earlier sections of this file say is left as they shipped it. v0.7.2's
 gives the 1.02× above and a measured range of 14–66×. v0.7.0's gives the
 replay as 86.6 h against 72.9 h in its opening, calls InterProScan the longest
 stage in the pipeline at 57.9 h — SignalP's figure; InterProScan ran 56.8 h —
-and says that inside every cost rank the runs order the stages both of them
-timed the same way, which the corrected table contradicts in the hours rank.
-None of that is edited, because a shipped section is a record. The replay table is the exception already made
-and recorded above, and the table as it shipped is kept in
-`tests/test_scheduler.py` beside the corrected one, so that the figures it
-produced are still a derivation and not a memory.
+gives the per-stage spread as 8×–66×, and says that inside every cost rank the
+runs order the stages both of them timed the same way, which the corrected
+table contradicts in the hours rank. v0.7.0's and v0.5.0's both carry the
+27-hour `dbcan` wait. None of that is edited, because a shipped section is a
+record. The replay table is the exception already made and recorded above,
+and the table as it shipped is kept in `tests/test_scheduler.py` beside the
+corrected one, so that the figures it produced are still a derivation and not
+a memory.
 
 #### Two documents that described a run they had
 

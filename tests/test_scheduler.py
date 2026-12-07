@@ -700,8 +700,8 @@ def test_the_run_says_which_gpu_stages_share_one_device(tmp_path, stub_bin):
 # --- longest-processing-time-first ------------------------------------
 # symptom: every stage with no dependencies is ready in the first round and
 # stage_workers is 4, so the first four IN TABLE ORDER started. On the
-# 455,571-protein run that handed workers to cluster (109 s) and dbcan
-# (10 min) while signalp and tmbed — nearly an hour each on a set an order
+# 455,571-protein run that handed workers to dbcan (10 min) and diamond
+# (5 min) while signalp and tmbed — nearly an hour each on a set an order
 # of magnitude smaller — queued behind them.
 #
 # SECOND SYMPTOM, and the reason half of this block was rewritten: v0.4.0
@@ -764,7 +764,11 @@ def _ordinal_only(ma):
 # could agree with a wrong implementation; a replay of measurements cannot.
 UNTIMED_BY_EITHER_RUN = ("jackhmmer", "hhblits", "context", "smorf")
 MEASURED_38K = {
-    "emapper": 3, "pfam": 1620, "dbcan": 41, "diamond": 10, "signalp": 3348,
+    # diamond is 9.7 and not 10: the reference run recorded 9.7 s, the
+    # TUTORIAL prints that, and with the whole second here the README (which
+    # divides these tables) and the TUTORIAL (which divides its own cells)
+    # gave one stage two multiples, 29x and 30x, and a test held them apart.
+    "emapper": 3, "pfam": 1620, "dbcan": 41, "diamond": 9.7, "signalp": 3348,
     "tmbed": 3132, "cluster": 14, "ncbifam": 1440, "kofam": 1764,
     "interpro": 10224, "smorf": 10, "context": 10, "integrate": 30,
     "jackhmmer": 1000, "hhblits": 1000, "esmfold": 5760, "foldseek": 57,
@@ -1171,10 +1175,13 @@ def test_the_measured_durations_replay_to_a_shorter_run(ma):
             # and waits for a worker under the old one, which is where the
             # saving comes from. NOT hour for hour, though. This comment used
             # to say "its completion is the makespan, so every hour it waits
-            # is an hour on the wall", and that was read off a table with
-            # SignalP's duration in interpro's cell. On the corrected
-            # 455,571-protein durations signalp outlasts it, so on the whole
-            # pipeline the run gets back LESS than interpro had waited.
+            # is an hour on the wall", and on the table that had SignalP's
+            # duration in interpro's cell that held wherever the run landed
+            # on interpro's own chain - but not on the whole pipeline at 3
+            # workers, which gave back 13.7 h for a 27.1 h wait even then. On
+            # the corrected 455,571-protein durations signalp outlasts it, so
+            # the whole pipeline gets back LESS than interpro had waited at
+            # the default 4 as well.
             assert first["interpro"] == 0.0, (label, what, slots)
             assert was_first["interpro"] > 0.0, (label, what, slots)
             if durations is MEASURED_455K and selection is None:
@@ -1207,7 +1214,7 @@ def test_no_slot_count_is_made_worse_by_the_tie_break(ma):
     """
     for durations in (MEASURED_38K, MEASURED_455K):
         for selection in (None, COHORT_SELECTION):
-            for slots in range(1, 7):
+            for slots in range(1, len(_wave_one(ma)) + 2):
                 was, _ = _replay(ma, durations, _ordinal_only(ma), slots,
                                  selection)
                 now, _ = _replay(ma, durations, ma.stage_priority, slots,
@@ -1330,8 +1337,9 @@ def test_the_reference_order_costs_nothing_on_the_run_that_does_not_keep_it(
     assert by_reference[0] == "interpro" != by_itself[0], (by_reference,
                                                            by_itself)
 
+    hours_first = sum(1 for n in _wave_one(ma) if ma.stage_cost(n) == 3)
     for selection in (None, COHORT_SELECTION):
-        for slots in range(1, 7):
+        for slots in range(1, hours_first + 2):
             ref, _ = _replay(ma, MEASURED_455K, ma.stage_priority, slots,
                              selection)
             best, _ = _replay(ma, MEASURED_455K, own, slots, selection)

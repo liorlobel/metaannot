@@ -1095,10 +1095,10 @@ three stages at a time:
 **Those long cells used to read *still running*, and what they say now
 changes the advice below.** That run was in its 31st hour when this table was
 first written; the guess recorded here at the time was that SignalP was 58%
-through and so "on the order of 53 h". It finished at 57.9 h. TMbed, which had
+through and so "on the order of 53 h". It took 57.9 h. TMbed, which had
 written **nothing at all** in 30.7 h — which is what that tool does, see
-`tmbed_chunk_residues` below — finished at 57.0 h having emitted its entire
-output at the end.
+`tmbed_chunk_residues` below — took 57.0 h and emitted its entire output at
+the end.
 
 These are read off that run's `.metaannot_state.json`, and so should yours be:
 every stage records its own `seconds` there. That is not a stylistic
@@ -1116,11 +1116,12 @@ MMseqs2's and Foldseek's is larger than that — **14–65×** — and the sprea
 between them is as informative as the numbers.
 
 The reason is contention, not size. At 38k every stage finishes quickly, so
-three-at-a-time rarely means three long stages overlapping. At 455k every long
-stage runs concurrently with every other long stage for its entire life, and
-they share 22 cores. SignalP measured **11.4 sequences/s** with the machine
-mostly to itself and **2.0–3.2 sequences/s** with tmbed and KOfam alongside —
-the same work, three to five times slower.
+three-at-a-time rarely means three long stages overlapping. At 455k SignalP
+and TMbed ran side by side for 57 h, pfam, ncbifam and kofam each ran
+essentially their whole lives beside both, and they share 22 cores. SignalP
+measured **11.4 sequences/s** with the machine mostly to itself and
+**2.0–3.2 sequences/s** with tmbed and KOfam alongside — the same work, three
+to five times slower.
 
 So: **scale by observed contention, not by protein count.** This guide used to
 finish that thought by saying the overshoot against a linear estimate ran
@@ -1145,9 +1146,10 @@ The old rule was derived from the six stages that had finished at the time, and
 the tempting explanation — that those six ran unopposed — is wrong. Recovering
 each stage's start from that run's state file (`finished` minus `seconds`) puts
 `pfam`, `ncbifam` and `kofam` inside the SignalP and TMbed windows for
-essentially their whole lives, and `dbcan` and `diamond` started in the same
-second as `pfam`. Only `emapper`, which ran for 76 seconds, had the machine to
-itself. At `stage_workers: 3` an uncontended stage is the exception.
+essentially their whole lives. `emapper` and `dbcan` started in the same
+second as `pfam`, and `diamond` took `emapper`'s slot 76 seconds later, so
+none of them had the machine to itself. At `stage_workers: 3` an uncontended
+stage is the exception.
 
 What actually made the rule optimistic is that the six were **short**. None
 lived long enough for contention to compound: the longest of them, `kofam`,
@@ -1176,6 +1178,10 @@ On that same run, with `stage_workers: 3`, the stages started here:
 | 7.2 h | `cluster`, `ncbifam` | pfam finished |
 | 12.8 h | `kofam` | ncbifam finished |
 | **27.1 h** | **`interpro`** | kofam finished |
+
+`signalp`'s row is derived rather than read: it is DIAMOND's start plus
+DIAMOND's duration (76 s + 291 s), the only moment between 76 s and 617 s at
+which a worker came free. That run's state file was not re-read for it.
 
 InterProScan's 56.8 h put it in a near-tie with SignalP and TMbed for the
 longest stage of that run — both ran a little longer — and on the

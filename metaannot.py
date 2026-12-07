@@ -5667,8 +5667,9 @@ class _InterProProgress:
     count files under the -T directory by hand. This does that counting on
     the heartbeat instead. It is the stage the scheduler entry above has
     nothing left to give: once the dispatch order is right, what remains of
-    a run's wall clock is stage_workers and InterProScan itself, and this at
-    least makes the waiting legible.
+    a run's wall clock is stage_workers and the long stages themselves -
+    InterProScan among them on every run measured, and alone where topology
+    is off - and this at least makes the waiting legible.
 
     Four things it deliberately does not claim:
 
@@ -12601,8 +12602,8 @@ def stage_priority(name):
 
     WHERE IT CAME FROM. Every stage with no dependencies is ready in the first
     round, and stage_workers is 4, so before v0.4.0 the first four IN TABLE
-    ORDER started and the rest waited. That put cluster (109 s) and dbcan
-    (10 min) on the box while interproscan — the longest stage on the
+    ORDER started and the rest waited. That put dbcan (10 min) and diamond
+    (5 min) on the box while interproscan — the longest stage on the
     reference run — sat in the queue behind them.
     Longest-processing-time-first is the standard greedy answer to that, and
     here it costs one sort of a list that is never longer than 21.
